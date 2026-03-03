@@ -1,0 +1,43 @@
+/** @type {import('tailwindcss').Config} */
+export default {
+  content: [
+    './index.html',
+    './src/**/*.{js,jsx,ts,tsx}',
+  ],
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#10b981',
+        'sidebar-bg': '#f9fafb',
+        'chat-bg': '#ffffff',
+        'main-bg': '#f3f4f6',
+        'panel-header': '#f9fafb',
+        'text-main': '#111827',
+        'text-muted': '#6b7280',
+        'border-subtle': '#e5e7eb',
+        'active-item': '#f3f4f6',
+        // Dark mode colors (WhatsApp-style)
+        'd-sidebar': '#161717',
+        'd-panel': '#161717',
+        'd-main': '#0b141a',
+        'd-header': '#161717',
+        'd-text': '#FAFAED',
+        'd-muted': '#999999',
+        'd-border': '#2a2a2a',
+        'd-active': '#2a2a2a',
+        'd-search': '#202020',
+        'd-msg-out': '#005c4b',
+        'd-msg-in': '#202020',
+        'd-hover': '#2a2a2a',
+      },
+      fontFamily: {
+        'sans': ['DM Sans', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'sans-serif'],
+      },
+    },
+  },
+  plugins: [
+    require('@tailwindcss/forms'),
+    require('@tailwindcss/container-queries'),
+  ],
+}

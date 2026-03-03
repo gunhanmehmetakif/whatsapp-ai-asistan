@@ -2,9 +2,9 @@ FROM node:22-alpine AS builder
 
 WORKDIR /app
 
-# Bağımlılıkları yükle (devDependencies dahil — vite build için gerekli)
-COPY package.json package-lock.json ./
-RUN npm ci
+# Bağımlılıkları yükle (devDependencies dahil — vite + tailwind build için gerekli)
+COPY package*.json ./
+RUN npm install
 
 # Kaynak dosyaları kopyala
 COPY . .
