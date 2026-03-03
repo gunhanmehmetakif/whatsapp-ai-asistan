@@ -4,8 +4,9 @@ import { tokenStorage } from '../utils/tokenStorage';
 // Environment-based API URL
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000/api';
 
-// Base URL without /api suffix (for direct file access)
-export const BASE_API_URL = import.meta.env.VITE_API_URL?.replace('/api', '') || 'http://localhost:3000';
+// Base URL without /api suffix (Socket.IO ve doğrudan dosya erişimi için)
+// Sadece sondaki /api'yi kaldır — subdomain'deki /api'yi silmesin
+export const BASE_API_URL = import.meta.env.VITE_API_URL?.replace(/\/api$/, '') || 'http://localhost:3000';
 
 const api = axios.create({
   baseURL: API_URL,
