@@ -18,19 +18,8 @@ RUN npm run build
 # --- Production: sadece build çıktısını nginx ile sun ---
 FROM nginx:alpine
 
-# SPA routing için nginx config
-RUN echo 'server { \
-    listen 80; \
-    root /usr/share/nginx/html; \
-    index index.html; \
-    location / { \
-        try_files $uri $uri/ /index.html; \
-    } \
-    location ~* \.(js|css|png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf|eot)$ { \
-        expires 1y; \
-        add_header Cache-Control "public, immutable"; \
-    } \
-}' > /etc/nginx/conf.d/default.conf
+# Nginx config: SPA routing + /api/ proxy (backend'e ilet)
+COPY nginx.conf /etc/nginx/conf.d/default.conf
 
 COPY --from=builder /public /usr/share/nginx/html
 
