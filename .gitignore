@@ -63,3 +63,10 @@ tmp/
 temp/
 .cache/
 .parcel-cache/
+
+# ========================
+# BÜYÜK / GEREKSİZ DOSYALAR
+# ========================
+*.zip
+*.tar.gz
+*.rar
