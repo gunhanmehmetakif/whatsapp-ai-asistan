@@ -1,0 +1,402 @@
+const express = require('express');
+const router = express.Router();
+const bcrypt = require('bcrypt');
+const crypto = require('crypto');
+const jwt = require('jsonwebtoken');
+const { body, validationResult } = require('express-validator');
+const pool = require('../config/database');
+const { validatePassword, generateTemporaryPassword } = require('../utils/generators');
+const { verifyToken } = require('../middleware/auth');
+const { sendPasswordResetEmail } = require('../services/emailService');
+
+// ─── Refresh Token Ayarları ─────────────────────────────────────────────
+const ACCESS_TOKEN_EXPIRY = '15m';           // Access token: 15 dakika
+const REFRESH_TOKEN_EXPIRY_DAYS = 30;        // Refresh token: 30 gün
+
+/** Rastgele refresh token üret */
+function generateRefreshToken() {
+  return crypto.randomBytes(64).toString('hex');
+}
+
+/** Refresh token'ı SHA-256 ile hashle (DB'de hash saklanır) */
+function hashToken(token) {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+/** Refresh token'ı DB'ye kaydet */
+async function saveRefreshToken(userId, rawToken, req) {
+  const tokenHash = hashToken(rawToken);
+  const deviceInfo = req.headers['user-agent'] || '';
+  const ip = req.headers['x-forwarded-for'] || req.ip || '';
+  const expiresAt = new Date(Date.now() + REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000);
+
+  // Aynı cihazdan eski tokenları iptal et
+  await pool.query(
+    `UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP 
+     WHERE user_id = $1 AND device_info = $2 AND revoked_at IS NULL`,
+    [userId, deviceInfo]
+  );
+
+  await pool.query(
+    `INSERT INTO refresh_tokens (user_id, token_hash, device_info, ip_address, expires_at)
+     VALUES ($1, $2, $3, $4, $5)`,
+    [userId, tokenHash, deviceInfo, ip, expiresAt]
+  );
+}
+
+/** Access token oluştur (kısa ömürlü) */
+function createAccessToken(user) {
+  return jwt.sign(
+    { id: user.id, userNumber: user.user_number, role: user.role, isFirstLogin: user.is_first_login },
+    process.env.JWT_SECRET,
+    { expiresIn: ACCESS_TOKEN_EXPIRY }
+  );
+}
+
+// Mevcut kullanıcı bilgilerini döner (token geçerliyse)
+router.get('/me', verifyToken, async (req, res) => {
+  try {
+    const result = await pool.query(
+      'SELECT id, user_number, full_name, email, role, is_first_login, connection_type, tel, about, webhook FROM users WHERE id = $1 AND is_active = true',
+      [req.user.id]
+    );
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'Kullanıcı bulunamadı' });
+    }
+    const user = result.rows[0];
+    res.json({
+      id: user.id,
+      userNumber: user.user_number,
+      fullName: user.full_name,
+      email: user.email,
+      role: user.role,
+      isFirstLogin: user.is_first_login,
+      connectionType: user.connection_type,
+      tel: user.tel,
+      about: user.about,
+      webhook: user.webhook
+    });
+  } catch (error) {
+    console.error('Me endpoint error:', error);
+    res.status(500).json({ error: 'Kullanıcı bilgisi alınamadı' });
+  }
+});
+
+// Login endpoint - Kullanıcı numarası ile giriş
+router.post('/login', [
+  body('userNumber').trim().isLength({ min: 6, max: 6 }).withMessage('Kullanıcı numarası 6 haneli olmalı'),
+  body('password').notEmpty().withMessage('Şifre gerekli')
+], async (req, res) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ errors: errors.array() });
+    }
+
+    const { userNumber, password } = req.body;
+
+    // Kullanıcı kontrolü
+    const result = await pool.query(
+      'SELECT * FROM users WHERE user_number = $1 AND is_active = true',
+      [userNumber]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(401).json({ error: 'Kullanıcı numarası veya şifre hatalı' });
+    }
+
+    const user = result.rows[0];
+
+    // Şifre kontrolü
+    const validPassword = await bcrypt.compare(password, user.password);
+    if (!validPassword) {
+      return res.status(401).json({ error: 'Kullanıcı numarası veya şifre hatalı' });
+    }
+
+    // Son giriş zamanını güncelle
+    await pool.query(
+      'UPDATE users SET last_login = CURRENT_TIMESTAMP WHERE id = $1',
+      [user.id]
+    );
+
+    // Access token (kısa ömürlü)
+    const token = createAccessToken(user);
+
+    // Refresh token (uzun ömürlü)
+    const refreshToken = generateRefreshToken();
+    await saveRefreshToken(user.id, refreshToken, req);
+
+    res.json({
+      message: 'Giriş başarılı',
+      token,
+      refreshToken,
+      user: {
+        id: user.id,
+        userNumber: user.user_number,
+        fullName: user.full_name,
+        email: user.email,
+        role: user.role,
+        isFirstLogin: user.is_first_login,
+        connectionType: user.connection_type
+      }
+    });
+
+  } catch (error) {
+    console.error('Login error:', error);
+    res.status(500).json({ error: 'Giriş sırasında bir hata oluştu' });
+  }
+});
+
+// Şifre değiştirme endpoint - İlk giriş veya normal şifre değiştirme
+router.post('/change-password', verifyToken, [
+  body('currentPassword').notEmpty().withMessage('Mevcut şifre gerekli'),
+  body('newPassword').isLength({ min: 8 }).withMessage('Yeni şifre en az 8 karakter olmalı')
+], async (req, res) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ errors: errors.array() });
+    }
+
+    const { currentPassword, newPassword } = req.body;
+    const userId = req.user.id;
+
+    // Yeni şifre geçerliliğini kontrol et
+    const passwordCheck = validatePassword(newPassword);
+    if (!passwordCheck.valid) {
+      return res.status(400).json({ error: passwordCheck.error });
+    }
+
+    // Kullanıcıyı getir
+    const result = await pool.query('SELECT * FROM users WHERE id = $1', [userId]);
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'Kullanıcı bulunamadı' });
+    }
+
+    const user = result.rows[0];
+
+    // Mevcut şifreyi kontrol et
+    const validPassword = await bcrypt.compare(currentPassword, user.password);
+    if (!validPassword) {
+      return res.status(401).json({ error: 'Mevcut şifre hatalı' });
+    }
+
+    // Yeni şifreyi hashle
+    const hashedPassword = await bcrypt.hash(newPassword, 10);
+
+    // Şifreyi güncelle ve ilk giriş bayrağını kaldır
+    await pool.query(
+      `UPDATE users 
+       SET password = $1, 
+           is_first_login = false, 
+           password_changed_at = CURRENT_TIMESTAMP,
+           updated_at = CURRENT_TIMESTAMP 
+       WHERE id = $2`,
+      [hashedPassword, userId]
+    );
+
+    // Yeni access token oluştur
+    const updatedUser = { ...user, is_first_login: false };
+    const newToken = createAccessToken(updatedUser);
+
+    // Yeni refresh token oluştur
+    const newRefreshToken = generateRefreshToken();
+    // Eski refresh tokenları iptal et
+    await pool.query(
+      `UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = $1 AND revoked_at IS NULL`,
+      [userId]
+    );
+    await saveRefreshToken(userId, newRefreshToken, req);
+
+    res.json({ 
+      message: 'Şifre başarıyla değiştirildi',
+      isFirstLogin: false,
+      token: newToken,
+      refreshToken: newRefreshToken,
+      user: {
+        id: user.id,
+        userNumber: user.user_number,
+        fullName: user.full_name,
+        email: user.email,
+        role: user.role,
+        isFirstLogin: false
+      }
+    });
+
+  } catch (error) {
+    console.error('Change password error:', error);
+    res.status(500).json({ error: 'Şifre değiştirme sırasında bir hata oluştu' });
+  }
+});
+
+// Şifremi Unuttum - Kullanıcı numarası veya email ile şifre sıfırlama
+router.post('/forgot-password', [
+  body('identifier').trim().notEmpty().withMessage('Kullanıcı numarası veya email gerekli')
+], async (req, res) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ errors: errors.array() });
+    }
+
+    const { identifier } = req.body;
+
+    // Kullanıcı numarası veya email ile ara
+    const result = await pool.query(
+      'SELECT id, user_number, full_name, email FROM users WHERE user_number = $1 OR email = $1',
+      [identifier]
+    );
+
+    if (result.rows.length === 0) {
+      // Güvenlik için kullanıcı bulunamadı demiyoruz
+      return res.status(200).json({ 
+        message: 'Eğer bu bilgilere ait bir hesap varsa, şifre sıfırlama maili gönderildi.' 
+      });
+    }
+
+    const user = result.rows[0];
+
+    // Yeni tek seferlik şifre oluştur
+    const tempPassword = generateTemporaryPassword();
+    const hashedPassword = await bcrypt.hash(tempPassword, 10);
+
+    // Şifreyi güncelle
+    await pool.query(
+      `UPDATE users 
+       SET password = $1, 
+           is_first_login = true,
+           password_changed_at = NULL,
+           updated_at = CURRENT_TIMESTAMP 
+       WHERE id = $2`,
+      [hashedPassword, user.id]
+    );
+
+    // Mail gönder
+    try {
+      await sendPasswordResetEmail(
+        user.email,
+        user.full_name,
+        user.user_number,
+        tempPassword
+      );
+      console.log(`Şifremi unuttum maili gönderildi: ${user.email}`);
+    } catch (emailError) {
+      console.error('Email gönderme hatası:', emailError.message);
+      return res.status(500).json({ error: 'Mail gönderilemedi. Lütfen yöneticinizle iletişime geçin.' });
+    }
+
+    res.json({ 
+      message: 'Şifre sıfırlama maili gönderildi. Lütfen mailinizi kontrol edin.' 
+    });
+
+  } catch (error) {
+    console.error('Forgot password error:', error);
+    res.status(500).json({ error: 'Bir hata oluştu. Lütfen tekrar deneyin.' });
+  }
+});
+
+// ─── Refresh Token ile Access Token Yenileme ────────────────────────────
+router.post('/refresh-token', [
+  body('refreshToken').notEmpty().withMessage('Refresh token gerekli')
+], async (req, res) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ errors: errors.array() });
+    }
+
+    const { refreshToken } = req.body;
+    const tokenHash = hashToken(refreshToken);
+
+    // DB'de refresh token'ı bul
+    const result = await pool.query(
+      `SELECT rt.*, u.user_number, u.role, u.is_first_login, u.is_active,
+              u.full_name, u.email, u.connection_type
+       FROM refresh_tokens rt
+       JOIN users u ON u.id = rt.user_id
+       WHERE rt.token_hash = $1 AND rt.revoked_at IS NULL AND rt.expires_at > CURRENT_TIMESTAMP`,
+      [tokenHash]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(401).json({ error: 'Geçersiz veya süresi dolmuş refresh token' });
+    }
+
+    const row = result.rows[0];
+
+    // Kullanıcı aktif mi?
+    if (!row.is_active) {
+      // Token'ı iptal et
+      await pool.query(
+        `UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE token_hash = $1`,
+        [tokenHash]
+      );
+      return res.status(401).json({ error: 'Hesap devre dışı' });
+    }
+
+    // Yeni access token oluştur
+    const newAccessToken = createAccessToken(row);
+
+    // Refresh token rotation: eski token'ı iptal et, yenisini oluştur (güvenlik)
+    await pool.query(
+      `UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE token_hash = $1`,
+      [tokenHash]
+    );
+    const newRefreshToken = generateRefreshToken();
+    await saveRefreshToken(row.user_id, newRefreshToken, req);
+
+    res.json({
+      token: newAccessToken,
+      refreshToken: newRefreshToken,
+      user: {
+        id: row.user_id,
+        userNumber: row.user_number,
+        fullName: row.full_name,
+        email: row.email,
+        role: row.role,
+        isFirstLogin: row.is_first_login,
+        connectionType: row.connection_type
+      }
+    });
+
+  } catch (error) {
+    console.error('Refresh token error:', error);
+    res.status(500).json({ error: 'Token yenileme sırasında bir hata oluştu' });
+  }
+});
+
+// ─── Logout — Refresh token iptal ────────────────────────────────────────
+router.post('/logout', async (req, res) => {
+  try {
+    const { refreshToken } = req.body;
+
+    if (refreshToken) {
+      const tokenHash = hashToken(refreshToken);
+      await pool.query(
+        `UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE token_hash = $1`,
+        [tokenHash]
+      );
+    }
+
+    res.json({ message: 'Çıkış başarılı' });
+  } catch (error) {
+    console.error('Logout error:', error);
+    res.json({ message: 'Çıkış başarılı' }); // Hata olsa bile çıkış kabul et
+  }
+});
+
+// ─── Tüm oturumlardan çıkış (güvenlik) ──────────────────────────────────
+router.post('/logout-all', verifyToken, async (req, res) => {
+  try {
+    await pool.query(
+      `UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = $1 AND revoked_at IS NULL`,
+      [req.user.id]
+    );
+    res.json({ message: 'Tüm oturumlardan çıkış yapıldı' });
+  } catch (error) {
+    console.error('Logout all error:', error);
+    res.status(500).json({ error: 'Tüm oturumlardan çıkış sırasında bir hata oluştu' });
+  }
+});
+
+module.exports = router;

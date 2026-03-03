@@ -1,0 +1,181 @@
+const express = require('express');
+const http = require('http');
+const { Server } = require('socket.io');
+const helmet = require('helmet');
+const cors = require('cors');
+const cookieParser = require('cookie-parser');
+const rateLimit = require('express-rate-limit');
+const jwt = require('jsonwebtoken');
+require('dotenv').config();
+
+const app = express();
+
+// Trust proxy - Nginx reverse proxy için gerekli (rate limiter'dan ÖNCE olmalı!)
+app.set('trust proxy', true);
+
+const server = http.createServer(app);
+const io = new Server(server, {
+  cors: {
+    origin: process.env.FRONTEND_URL || 'http://localhost:5173',
+    methods: ['GET', 'POST'],
+    credentials: true
+  }
+});
+
+const PORT = process.env.PORT || 3000;
+
+// Rate limiting - Sadece auth endpoint'leri için
+const authLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  max: 50,
+  message: { error: 'Çok fazla giriş denemesi. Lütfen 5 dakika sonra tekrar deneyin.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+  skipSuccessfulRequests: true,
+  skipFailedRequests: false,
+  validate: { trustProxy: false }
+});
+
+// Rate limiting - Genel API (KVKK: brute-force ve veri sızdırma koruması)
+const apiLimiter = rateLimit({
+  windowMs: 1 * 60 * 1000, // 1 dakika
+  max: 200,                 // IP başına dakikada 200 istek
+  message: { error: 'Çok fazla istek. Lütfen bir dakika bekleyin.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: { trustProxy: false }
+});
+
+// Middleware
+app.use(helmet({
+  crossOriginResourcePolicy: { policy: 'cross-origin' },
+  crossOriginEmbedderPolicy: false,
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      imgSrc: ["'self'", 'data:', 'blob:', '*'],
+      mediaSrc: ["'self'", 'blob:', '*'],
+      scriptSrc: ["'self'", "'unsafe-inline'"],
+      styleSrc: ["'self'", "'unsafe-inline'"],
+    },
+  },
+}));
+
+// KVKK: CORS - sadece kayıtlı origin'lere izin ver
+const allowedOrigins = (process.env.FRONTEND_URL || 'http://localhost:5173')
+  .split(',').map(o => o.trim());
+app.use(cors({
+  origin: (origin, callback) => {
+    // !origin → server-to-server (n8n gibi) istekler için Origin header yok
+    // origin === 'null' → n8n veya bazı tarayıcılar string "null" gönderir
+    if (!origin || origin === 'null' || allowedOrigins.includes(origin)) {
+      callback(null, true);
+    } else {
+      callback(new Error(`CORS: İzin verilmeyen origin: ${origin}`));
+    }
+  },
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
+}));
+app.use(express.json({ limit: '150mb' })); // Dosya yüklemeleri için artırıldı
+app.use(express.urlencoded({ extended: true, limit: '150mb' }));
+app.use(cookieParser()); // HttpOnly cookie okuma (refresh token)
+
+// Uploads klasörünü static olarak sun
+// ⚠️  KVKK: /uploads doğrudan statik serve KAPALI — tüm dosya erişimi
+//          /api/messages/file/:file_id (token zorunlu) üzerinden yapılır.
+// app.use('/uploads', express.static(...));  -- kaldırıldı
+
+const path = require('path');
+
+// Routes
+const authRoutes = require('./routes/auth');
+const adminRoutes = require('./routes/admin');
+const userRoutes = require('./routes/user');
+const messageRoutes = require('./routes/messages');
+const preferencesRoutes = require('./routes/preferences');
+const supportRoutes = require('./routes/support');
+const pushRoutes = require('./routes/push');
+
+// Test endpoint
+app.get('/api/health', (req, res) => {
+  res.json({ 
+    status: 'OK', 
+    message: 'Sohbet Paneli API çalışıyor',
+    timestamp: new Date().toISOString()
+  });
+});
+
+// Auth endpoint'leri için rate limiter
+app.use('/api/auth', authLimiter, authRoutes);
+
+// KVKK: Tüm API route'larına genel rate limit
+app.use('/api', apiLimiter);
+
+// Diğer endpoint'ler
+app.use('/api/admin', adminRoutes);
+app.use('/api/user', userRoutes);
+app.use('/api/messages', messageRoutes);
+app.use('/api/preferences', preferencesRoutes);
+app.use('/api/support', supportRoutes);
+app.use('/api/push', pushRoutes);
+
+// Socket.IO bağlantı yönetimi
+const connectedUsers = new Map(); // userId -> socketId mapping
+
+io.use((socket, next) => {
+  try {
+    const token = socket.handshake.auth.token;
+    if (!token) {
+      return next(new Error('Authentication error: Token not provided'));
+    }
+
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    socket.userId = decoded.id;
+    socket.userNumber = decoded.userNumber;
+    socket.role = decoded.role;
+    next();
+  } catch (error) {
+    next(new Error('Authentication error: Invalid token'));
+  }
+});
+
+io.on('connection', (socket) => {
+  console.log(`✅ User connected: ${socket.userNumber} (ID: ${socket.userId})`);
+  
+  // Kullanıcıyı kaydet
+  connectedUsers.set(socket.userId, socket.id);
+  
+  // Kullanıcıya kendi room'una ekle (private mesajlar için)
+  socket.join(`user_${socket.userId}`);
+
+  socket.on('disconnect', () => {
+    console.log(`❌ User disconnected: ${socket.userNumber} (ID: ${socket.userId})`);
+    connectedUsers.delete(socket.userId);
+  });
+
+  socket.on('error', (error) => {
+    console.error('Socket error:', error);
+  });
+});
+
+// Socket.IO instance'ını global olarak kullanılabilir yap
+app.set('io', io);
+
+// 404 handler
+app.use((req, res) => {
+  res.status(404).json({ error: 'Endpoint bulunamadı' });
+});
+
+// Error handler
+app.use((err, req, res, next) => {
+  console.error(err.stack);
+  res.status(500).json({ error: 'Sunucu hatası' });
+});
+
+// Server'ı başlat (app.listen yerine server.listen - Socket.IO için gerekli)
+server.listen(PORT, () => {
+  console.log(`🚀 Server ${PORT} portunda çalışıyor`);
+  console.log(`📡 Socket.IO hazır`);
+});
