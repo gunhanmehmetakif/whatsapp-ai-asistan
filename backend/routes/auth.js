@@ -149,7 +149,7 @@ router.post('/login', [
 
 // Şifre değiştirme endpoint - İlk giriş veya normal şifre değiştirme
 router.post('/change-password', verifyToken, [
-  body('currentPassword').notEmpty().withMessage('Mevcut şifre gerekli'),
+  body('currentPassword').optional(),
   body('newPassword').isLength({ min: 8 }).withMessage('Yeni şifre en az 8 karakter olmalı')
 ], async (req, res) => {
   try {
@@ -175,10 +175,17 @@ router.post('/change-password', verifyToken, [
 
     const user = result.rows[0];
 
-    // Mevcut şifreyi kontrol et
-    const validPassword = await bcrypt.compare(currentPassword, user.password);
-    if (!validPassword) {
-      return res.status(401).json({ error: 'Mevcut şifre hatalı' });
+    // Mevcut şifre doğrulaması:
+    // - İlk giriş (is_first_login=true): JWT ile kimlik zaten kanıtlanmış, doğrulama atla
+    // - Normal şifre değişikliği: currentPassword zorunlu
+    if (!user.is_first_login) {
+      if (!currentPassword) {
+        return res.status(400).json({ error: 'Mevcut şifre gerekli' });
+      }
+      const validPassword = await bcrypt.compare(currentPassword, user.password);
+      if (!validPassword) {
+        return res.status(401).json({ error: 'Mevcut şifre hatalı' });
+      }
     }
 
     // Yeni şifreyi hashle

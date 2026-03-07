@@ -3,7 +3,6 @@ import { useAuth } from '../context/AuthContext';
 
 const FirstLoginModal = ({ show, onPasswordChanged }) => {
   const [passwords, setPasswords] = useState({
-    currentPassword: '',
     newPassword: '',
     confirmPassword: '',
   });
@@ -34,15 +33,10 @@ const FirstLoginModal = ({ show, onPasswordChanged }) => {
       return;
     }
 
-    if (passwords.currentPassword === passwords.newPassword) {
-      setError('Yeni şifre eski şifre ile aynı olamaz');
-      return;
-    }
-
     setLoading(true);
 
     try {
-      await changePassword(passwords.currentPassword, passwords.newPassword);
+      await changePassword(null, passwords.newPassword);
       onPasswordChanged();
     } catch (err) {
       console.error('Change password error:', err);
@@ -84,25 +78,6 @@ const FirstLoginModal = ({ show, onPasswordChanged }) => {
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <label className="block text-sm font-semibold text-gray-700 dark:text-zinc-300 mb-2">
-                Mevcut Şifre (Tek Seferlik)
-              </label>
-              <div className="relative">
-                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400">🔑</span>
-                <input
-                  type="password"
-                  name="currentPassword"
-                  value={passwords.currentPassword}
-                  onChange={handleChange}
-                  className="w-full pl-10 pr-4 py-3 rounded-lg border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-gray-900 dark:text-zinc-100 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 transition-all outline-none placeholder:text-gray-400"
-                  placeholder="Verilen şifreyi girin"
-                  required
-                  autoComplete="current-password"
-                />
-              </div>
-            </div>
-
             <div>
               <label className="block text-sm font-semibold text-gray-700 dark:text-zinc-300 mb-2">
                 Yeni Şifre
