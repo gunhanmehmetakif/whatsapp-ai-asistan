@@ -70,3 +70,7 @@ temp/
 *.zip
 *.tar.gz
 *.rar
+
+fullveritabnaı.sql
+*.sql.bak
+database/dumps/
