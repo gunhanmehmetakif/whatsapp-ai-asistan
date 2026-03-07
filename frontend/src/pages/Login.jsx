@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import api from '../config/api';
@@ -18,7 +18,18 @@ const Login = () => {
   const [forgotPasswordMessage, setForgotPasswordMessage] = useState('');
 
   const navigate = useNavigate();
-  const { login } = useAuth();
+  const { login, user, loading: authLoading } = useAuth();
+
+  // Kullanıcı zaten giriş yapmışsa dashboard'a yönlendir
+  useEffect(() => {
+    if (!authLoading && user) {
+      if (user.role === 'admin') {
+        navigate('/admin/dashboard', { replace: true });
+      } else {
+        navigate('/user/dashboard', { replace: true });
+      }
+    }
+  }, [user, authLoading, navigate]);
 
   const handleChange = (e) => {
     const { name, value } = e.target;
@@ -76,8 +87,9 @@ const Login = () => {
       }
     } catch (err) {
       console.error('Login error:', err);
+      console.error('Login hata URL:', err.config?.url, '| baseURL:', err.config?.baseURL);
       const errorMessage = err.response?.data?.error || err.message || 'Giriş başarısız. Lütfen tekrar deneyin.';
-      setError(errorMessage);
+      setError(errorMessage + ' | API: ' + (err.config?.baseURL || 'bilinmiyor'));
     } finally {
       setLoading(false);
     }
@@ -113,6 +125,15 @@ const Login = () => {
       setForgotPasswordLoading(false);
     }
   };
+
+  // Auth yüklenirken spinner: token kontrolü tamamlanana kadar form gösterme
+  if (authLoading) {
+    return (
+      <div className="bg-[#f6f8f6] dark:bg-[#112111] h-screen flex items-center justify-center">
+        <div className="w-10 h-10 border-4 border-[#19b319]/30 border-t-[#19b319] rounded-full animate-spin" />
+      </div>
+    );
+  }
 
   return (
     <div className="bg-[#f6f8f6] dark:bg-[#112111] h-screen flex flex-col font-sans transition-colors duration-200 overflow-y-auto" style={{ fontSize: '16px' }}>
