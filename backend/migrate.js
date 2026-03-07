@@ -1,6 +1,11 @@
 /**
  * Veritabanı Migration Scripti
  * Coolify terminalinden bir kez çalıştırın: node migrate.js
+ *
+ * ─────────────────────────────────────────
+ * Bu dosya projenin TEK veritabanı kaynağıdır.
+ * database/ klasöründeki .sql dosyaları artık kullanılmamaktadır.
+ * ─────────────────────────────────────────
  */
 
 require('dotenv').config();
@@ -16,108 +21,137 @@ const pool = new Pool({
 
 const migrations = [
 
-// ─── 1. INIT ────────────────────────────────────────────────────────────────
+// ═══════════════════════════════════════════════════════════════════════════
+// 1. USERS — Ana kullanıcı tablosu
+// ═══════════════════════════════════════════════════════════════════════════
 `
 CREATE TABLE IF NOT EXISTS users (
-    id SERIAL PRIMARY KEY,
-    email VARCHAR(100) UNIQUE NOT NULL,
-    password VARCHAR(255) NOT NULL,
-    role VARCHAR(20) DEFAULT 'user' CHECK (role IN ('admin', 'user')),
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    last_login TIMESTAMP,
-    is_active BOOLEAN DEFAULT true,
+    id              SERIAL PRIMARY KEY,
+    email           VARCHAR(100) UNIQUE NOT NULL,
+    password        VARCHAR(255) NOT NULL,
+    role            VARCHAR(20) DEFAULT 'user' CHECK (role IN ('admin', 'user')),
+    user_number     VARCHAR(6) UNIQUE,
+    full_name       VARCHAR(100),
+    tel             VARCHAR(20),
+    about           VARCHAR(500),
+    webhook         VARCHAR(500),
     connection_type VARCHAR(20) DEFAULT 'whatsapp_business'
-        CHECK (connection_type IN ('whatsapp_business', 'evolution_qr'))
+                    CHECK (connection_type IN ('whatsapp_business', 'evolution_qr')),
+    is_active       BOOLEAN DEFAULT true,
+    is_first_login  BOOLEAN DEFAULT true,
+    password_changed_at TIMESTAMP,
+    last_login      TIMESTAMP,
+    created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
 CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
 CREATE INDEX IF NOT EXISTS idx_users_role  ON users(role);
 
-ALTER TABLE users
-  ADD COLUMN IF NOT EXISTS user_number VARCHAR(6) UNIQUE,
-  ADD COLUMN IF NOT EXISTS full_name VARCHAR(100),
-  ADD COLUMN IF NOT EXISTS is_first_login BOOLEAN DEFAULT TRUE,
-  ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMP;
+-- Mevcut tabloya eksik kolonları ekle (idempotent)
+ALTER TABLE users ADD COLUMN IF NOT EXISTS user_number VARCHAR(6) UNIQUE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS full_name VARCHAR(100);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS tel VARCHAR(20);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS about VARCHAR(500);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS webhook VARCHAR(500);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS connection_type VARCHAR(20) DEFAULT 'whatsapp_business';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS is_first_login BOOLEAN DEFAULT true;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMP;
 `,
 
-// ─── 2. CHAT SYSTEM ─────────────────────────────────────────────────────────
+// ═══════════════════════════════════════════════════════════════════════════
+// 2. CHAT SYSTEM — Dinamik tablo trigger'ları
+//    Her yeni user oluşturulduğunda {id}_people, {id}_chat, {id}_files açılır
+// ═══════════════════════════════════════════════════════════════════════════
 `
-ALTER TABLE users ADD COLUMN IF NOT EXISTS webhook VARCHAR(500);
-
+-- ── Trigger: Yeni kullanıcı → otomatik tablo oluşturma ──
 CREATE OR REPLACE FUNCTION create_user_chat_tables()
 RETURNS TRIGGER AS $$
 BEGIN
     IF NEW.role = 'admin' THEN RETURN NEW; END IF;
 
+    -- {id}_people: Kişiler / Konuşma listesi
     EXECUTE format('
         CREATE TABLE IF NOT EXISTS "%s_people" (
-            id SERIAL PRIMARY KEY,
-            session_id VARCHAR(255) UNIQUE NOT NULL,
-            name VARCHAR(255),
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            bilgi TEXT, rol VARCHAR(100),
+            id              SERIAL PRIMARY KEY,
+            session_id      VARCHAR(255) UNIQUE,
+            "@lid"          VARCHAR(255) UNIQUE,
+            name            VARCHAR(255),
+            bilgi           TEXT,
+            rol             VARCHAR(100),
             last_message_at TIMESTAMP,
-            is_favorite BOOLEAN DEFAULT FALSE,
-            is_archived BOOLEAN DEFAULT FALSE,
-            is_muted BOOLEAN DEFAULT FALSE,
-            is_pinned BOOLEAN DEFAULT FALSE,
-            is_blocked BOOLEAN DEFAULT FALSE,
-            archived_at TIMESTAMP NULL, muted_at TIMESTAMP NULL,
-            pinned_at TIMESTAMP NULL,   blocked_at TIMESTAMP NULL
+            is_favorite     BOOLEAN DEFAULT FALSE,
+            is_archived     BOOLEAN DEFAULT FALSE,
+            is_muted        BOOLEAN DEFAULT FALSE,
+            is_pinned       BOOLEAN DEFAULT FALSE,
+            is_blocked      BOOLEAN DEFAULT FALSE,
+            archived_at     TIMESTAMP NULL,
+            muted_at        TIMESTAMP NULL,
+            pinned_at       TIMESTAMP NULL,
+            blocked_at      TIMESTAMP NULL,
+            created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )', NEW.id);
 
     EXECUTE format('CREATE INDEX IF NOT EXISTS idx_%s_people_session_id ON "%s_people"(session_id)', NEW.id, NEW.id);
 
+    -- {id}_chat: Mesajlar
     EXECUTE format('
         CREATE TABLE IF NOT EXISTS "%s_chat" (
             id                   SERIAL PRIMARY KEY,
             person_id            INTEGER NOT NULL REFERENCES "%s_people"(id) ON DELETE CASCADE,
-            direction            VARCHAR(10) NOT NULL CHECK (direction IN (''in'',''out'')),
-            mesaj_turu           VARCHAR(50) NOT NULL DEFAULT ''text''
+            direction            VARCHAR(10)  NOT NULL CHECK (direction IN (''in'',''out'')),
+            mesaj_turu           VARCHAR(50)  NOT NULL DEFAULT ''text''
                                  CHECK (mesaj_turu IN (''text'',''image'',''file'',''video'',''audio'',''template'',''location'',''sticker'')),
             mesaj                TEXT,
-            mesaj_durumu         VARCHAR(20) CHECK (mesaj_durumu IN (''sent'',''delivered'',''read'',''failed'')),
-            whatsapp_message_id  VARCHAR(255) UNIQUE,
-            zaman                TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
             file_id              VARCHAR(255),
-            reactions            JSONB NOT NULL DEFAULT ''{}'',
-            replied_to_id        INTEGER REFERENCES "%s_chat"(id) ON DELETE SET NULL,
-            replied_to_snapshot  JSONB DEFAULT NULL,
-            metadata             JSONB NOT NULL DEFAULT ''{}''
+            mesaj_durumu         VARCHAR(20)  CHECK (mesaj_durumu IN (''sent'',''delivered'',''read'',''failed'')),
+            whatsapp_message_id  VARCHAR(255) UNIQUE,
+            replied_to_id        INTEGER      REFERENCES "%s_chat"(id) ON DELETE SET NULL,
+            replied_to_snapshot  JSONB        DEFAULT NULL,
+            reactions            JSONB        NOT NULL DEFAULT ''{}'',
+            metadata             JSONB        NOT NULL DEFAULT ''{}'',
+            zaman                TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP
         )', NEW.id, NEW.id, NEW.id);
 
-    EXECUTE format('CREATE INDEX IF NOT EXISTS idx_%s_chat_person_id ON "%s_chat"(person_id)', NEW.id, NEW.id);
-    EXECUTE format('CREATE INDEX IF NOT EXISTS idx_%s_chat_zaman ON "%s_chat"(zaman DESC)', NEW.id, NEW.id);
-    EXECUTE format('CREATE INDEX IF NOT EXISTS idx_%s_chat_whatsapp_message_id ON "%s_chat"(whatsapp_message_id)', NEW.id, NEW.id);
+    EXECUTE format('CREATE INDEX IF NOT EXISTS idx_%s_chat_person_id            ON "%s_chat"(person_id)',            NEW.id, NEW.id);
+    EXECUTE format('CREATE INDEX IF NOT EXISTS idx_%s_chat_zaman                ON "%s_chat"(zaman DESC)',            NEW.id, NEW.id);
+    EXECUTE format('CREATE INDEX IF NOT EXISTS idx_%s_chat_whatsapp_message_id  ON "%s_chat"(whatsapp_message_id)',  NEW.id, NEW.id);
 
+    -- {id}_files: Dosya/medya meta bilgileri
     EXECUTE format('
         CREATE TABLE IF NOT EXISTS "%s_files" (
-            id SERIAL PRIMARY KEY,
-            file_id VARCHAR(255) UNIQUE NOT NULL,
-            message_id INT,
-            file_name VARCHAR(255) NOT NULL,
+            id            SERIAL PRIMARY KEY,
+            file_id       VARCHAR(255) UNIQUE NOT NULL,
+            message_id    INT,
+            file_name     VARCHAR(255) NOT NULL,
             original_name VARCHAR(255) NOT NULL,
-            file_size BIGINT NOT NULL,
-            file_type VARCHAR(100), file_ext VARCHAR(10),
-            storage_path VARCHAR(500) NOT NULL,
-            uploaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            CONSTRAINT fk_%s_files_message FOREIGN KEY (message_id) REFERENCES "%s_chat"(id) ON DELETE CASCADE
+            file_size     BIGINT NOT NULL,
+            file_type     VARCHAR(100),
+            file_ext      VARCHAR(10),
+            storage_path  VARCHAR(500) NOT NULL,
+            uploaded_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            CONSTRAINT fk_%s_files_message FOREIGN KEY (message_id)
+                REFERENCES "%s_chat"(id) ON DELETE CASCADE
         )', NEW.id, NEW.id, NEW.id);
 
-    EXECUTE format('CREATE INDEX IF NOT EXISTS idx_%s_files_file_id ON "%s_files"(file_id)', NEW.id, NEW.id);
+    EXECUTE format('CREATE INDEX IF NOT EXISTS idx_%s_files_file_id    ON "%s_files"(file_id)',    NEW.id, NEW.id);
+    EXECUTE format('CREATE INDEX IF NOT EXISTS idx_%s_files_message_id ON "%s_files"(message_id)', NEW.id, NEW.id);
 
-    EXECUTE format('
+    -- Trigger: Gelen mesajda people.last_message_at güncelle
+    EXECUTE format($func$
         CREATE OR REPLACE FUNCTION update_%s_people_last_message()
         RETURNS TRIGGER AS $t$
         BEGIN
-            IF NEW.direction = ''in'' AND NEW.person_id IS NOT NULL THEN
-                UPDATE "%s_people" SET last_message_at = NEW.zaman, updated_at = NOW() WHERE id = NEW.person_id;
+            IF NEW.direction = 'in' AND NEW.person_id IS NOT NULL THEN
+                UPDATE "%s_people"
+                SET last_message_at = NEW.zaman, updated_at = NOW()
+                WHERE id = NEW.person_id;
             END IF;
             RETURN NEW;
         END;
         $t$ LANGUAGE plpgsql;
-    ', NEW.id, NEW.id);
+    $func$, NEW.id, NEW.id);
 
     EXECUTE format('
         DROP TRIGGER IF EXISTS trigger_update_last_message ON "%s_chat";
@@ -134,87 +168,120 @@ CREATE TRIGGER trigger_create_user_chat_tables
     AFTER INSERT ON users FOR EACH ROW
     EXECUTE FUNCTION create_user_chat_tables();
 
-CREATE OR REPLACE FUNCTION create_user_chat_tables_for_id(user_id INTEGER)
+-- ── Manuel çağrı: Mevcut kullanıcı için tablo oluşturma ──
+CREATE OR REPLACE FUNCTION create_user_chat_tables_for_id(p_user_id INTEGER)
 RETURNS void AS $$
 DECLARE user_role VARCHAR(20);
 BEGIN
-    SELECT role INTO user_role FROM users WHERE id = user_id;
+    SELECT role INTO user_role FROM users WHERE id = p_user_id;
     IF user_role = 'admin' THEN RETURN; END IF;
 
     EXECUTE format('
         CREATE TABLE IF NOT EXISTS "%s_people" (
-            id SERIAL PRIMARY KEY,
-            session_id VARCHAR(255) UNIQUE NOT NULL,
-            name VARCHAR(255),
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            bilgi TEXT, rol VARCHAR(100),
+            id              SERIAL PRIMARY KEY,
+            session_id      VARCHAR(255) UNIQUE,
+            "@lid"          VARCHAR(255) UNIQUE,
+            name            VARCHAR(255),
+            bilgi           TEXT,
+            rol             VARCHAR(100),
             last_message_at TIMESTAMP,
-            is_favorite BOOLEAN DEFAULT FALSE, is_archived BOOLEAN DEFAULT FALSE,
-            is_muted BOOLEAN DEFAULT FALSE,    is_pinned BOOLEAN DEFAULT FALSE,
-            is_blocked BOOLEAN DEFAULT FALSE,
-            archived_at TIMESTAMP NULL, muted_at TIMESTAMP NULL,
-            pinned_at TIMESTAMP NULL,   blocked_at TIMESTAMP NULL
-        )', user_id);
+            is_favorite     BOOLEAN DEFAULT FALSE,
+            is_archived     BOOLEAN DEFAULT FALSE,
+            is_muted        BOOLEAN DEFAULT FALSE,
+            is_pinned       BOOLEAN DEFAULT FALSE,
+            is_blocked      BOOLEAN DEFAULT FALSE,
+            archived_at     TIMESTAMP NULL,
+            muted_at        TIMESTAMP NULL,
+            pinned_at       TIMESTAMP NULL,
+            blocked_at      TIMESTAMP NULL,
+            created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )', p_user_id);
+
+    EXECUTE format('CREATE INDEX IF NOT EXISTS idx_%s_people_session_id ON "%s_people"(session_id)', p_user_id, p_user_id);
 
     EXECUTE format('
         CREATE TABLE IF NOT EXISTS "%s_chat" (
             id                   SERIAL PRIMARY KEY,
             person_id            INTEGER NOT NULL REFERENCES "%s_people"(id) ON DELETE CASCADE,
-            direction            VARCHAR(10) NOT NULL CHECK (direction IN (''in'',''out'')),
-            mesaj_turu           VARCHAR(50) NOT NULL DEFAULT ''text''
+            direction            VARCHAR(10)  NOT NULL CHECK (direction IN (''in'',''out'')),
+            mesaj_turu           VARCHAR(50)  NOT NULL DEFAULT ''text''
                                  CHECK (mesaj_turu IN (''text'',''image'',''file'',''video'',''audio'',''template'',''location'',''sticker'')),
             mesaj                TEXT,
-            mesaj_durumu         VARCHAR(20) CHECK (mesaj_durumu IN (''sent'',''delivered'',''read'',''failed'')),
-            whatsapp_message_id  VARCHAR(255) UNIQUE,
-            zaman                TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
             file_id              VARCHAR(255),
-            reactions            JSONB NOT NULL DEFAULT ''{}'',
-            replied_to_id        INTEGER REFERENCES "%s_chat"(id) ON DELETE SET NULL,
-            replied_to_snapshot  JSONB DEFAULT NULL,
-            metadata             JSONB NOT NULL DEFAULT ''{}''
-        )', user_id, user_id, user_id);
+            mesaj_durumu         VARCHAR(20)  CHECK (mesaj_durumu IN (''sent'',''delivered'',''read'',''failed'')),
+            whatsapp_message_id  VARCHAR(255) UNIQUE,
+            replied_to_id        INTEGER      REFERENCES "%s_chat"(id) ON DELETE SET NULL,
+            replied_to_snapshot  JSONB        DEFAULT NULL,
+            reactions            JSONB        NOT NULL DEFAULT ''{}'',
+            metadata             JSONB        NOT NULL DEFAULT ''{}'',
+            zaman                TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )', p_user_id, p_user_id, p_user_id);
+
+    EXECUTE format('CREATE INDEX IF NOT EXISTS idx_%s_chat_person_id            ON "%s_chat"(person_id)',           p_user_id, p_user_id);
+    EXECUTE format('CREATE INDEX IF NOT EXISTS idx_%s_chat_zaman                ON "%s_chat"(zaman DESC)',           p_user_id, p_user_id);
+    EXECUTE format('CREATE INDEX IF NOT EXISTS idx_%s_chat_whatsapp_message_id  ON "%s_chat"(whatsapp_message_id)', p_user_id, p_user_id);
 
     EXECUTE format('
         CREATE TABLE IF NOT EXISTS "%s_files" (
-            id SERIAL PRIMARY KEY,
-            file_id VARCHAR(255) UNIQUE NOT NULL,
-            message_id INT,
-            file_name VARCHAR(255) NOT NULL,
+            id            SERIAL PRIMARY KEY,
+            file_id       VARCHAR(255) UNIQUE NOT NULL,
+            message_id    INT,
+            file_name     VARCHAR(255) NOT NULL,
             original_name VARCHAR(255) NOT NULL,
-            file_size BIGINT NOT NULL,
-            file_type VARCHAR(100), file_ext VARCHAR(10),
-            storage_path VARCHAR(500) NOT NULL,
-            uploaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            CONSTRAINT fk_%s_files_message FOREIGN KEY (message_id) REFERENCES "%s_chat"(id) ON DELETE CASCADE
-        )', user_id, user_id, user_id);
+            file_size     BIGINT NOT NULL,
+            file_type     VARCHAR(100),
+            file_ext      VARCHAR(10),
+            storage_path  VARCHAR(500) NOT NULL,
+            uploaded_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            CONSTRAINT fk_%s_files_message FOREIGN KEY (message_id)
+                REFERENCES "%s_chat"(id) ON DELETE CASCADE
+        )', p_user_id, p_user_id, p_user_id);
 
-    EXECUTE format('
+    EXECUTE format('CREATE INDEX IF NOT EXISTS idx_%s_files_file_id    ON "%s_files"(file_id)',    p_user_id, p_user_id);
+    EXECUTE format('CREATE INDEX IF NOT EXISTS idx_%s_files_message_id ON "%s_files"(message_id)', p_user_id, p_user_id);
+
+    EXECUTE format($func$
         CREATE OR REPLACE FUNCTION update_%s_people_last_message()
         RETURNS TRIGGER AS $t$
         BEGIN
-            IF NEW.direction = ''in'' AND NEW.person_id IS NOT NULL THEN
-                UPDATE "%s_people" SET last_message_at = NEW.zaman, updated_at = NOW() WHERE id = NEW.person_id;
+            IF NEW.direction = 'in' AND NEW.person_id IS NOT NULL THEN
+                UPDATE "%s_people"
+                SET last_message_at = NEW.zaman, updated_at = NOW()
+                WHERE id = NEW.person_id;
             END IF;
             RETURN NEW;
         END;
         $t$ LANGUAGE plpgsql;
-    ', user_id, user_id);
+    $func$, p_user_id, p_user_id);
 
     EXECUTE format('
         DROP TRIGGER IF EXISTS trigger_update_last_message ON "%s_chat";
         CREATE TRIGGER trigger_update_last_message AFTER INSERT ON "%s_chat"
         FOR EACH ROW EXECUTE FUNCTION update_%s_people_last_message();
-    ', user_id, user_id, user_id);
+    ', p_user_id, p_user_id, p_user_id);
+END;
+$$ LANGUAGE plpgsql;
+
+-- ── Toplu: Tüm mevcut user'lar için tabloları oluştur ──
+CREATE OR REPLACE FUNCTION create_chat_tables_for_existing_users()
+RETURNS void AS $$
+DECLARE user_record RECORD;
+BEGIN
+    FOR user_record IN SELECT id FROM users WHERE role = 'user' LOOP
+        PERFORM create_user_chat_tables_for_id(user_record.id);
+    END LOOP;
 END;
 $$ LANGUAGE plpgsql;
 `,
 
-// ─── 3. REFRESH TOKENS ──────────────────────────────────────────────────────
+// ═══════════════════════════════════════════════════════════════════════════
+// 3. REFRESH TOKENS — JWT refresh token saklama
+// ═══════════════════════════════════════════════════════════════════════════
 `
 CREATE TABLE IF NOT EXISTS refresh_tokens (
-    id SERIAL PRIMARY KEY,
-    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    id         SERIAL PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     token_hash VARCHAR(255) NOT NULL,
     device_info TEXT DEFAULT '',
     ip_address VARCHAR(45) DEFAULT '',
@@ -222,6 +289,7 @@ CREATE TABLE IF NOT EXISTS refresh_tokens (
     revoked_at TIMESTAMP DEFAULT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
 CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user_id    ON refresh_tokens(user_id);
 CREATE INDEX IF NOT EXISTS idx_refresh_tokens_token_hash ON refresh_tokens(token_hash);
 CREATE INDEX IF NOT EXISTS idx_refresh_tokens_expires_at ON refresh_tokens(expires_at);
@@ -237,33 +305,164 @@ END;
 $$ LANGUAGE plpgsql;
 `,
 
-// ─── 4. USER PREFERENCES ────────────────────────────────────────────────────
+// ═══════════════════════════════════════════════════════════════════════════
+// 4. USER PREFERENCES — Kullanıcı ayarları
+// ═══════════════════════════════════════════════════════════════════════════
 `
 CREATE TABLE IF NOT EXISTS user_preferences (
-    id SERIAL PRIMARY KEY,
-    user_id INTEGER UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    theme VARCHAR(20) DEFAULT 'light',
-    language VARCHAR(10) DEFAULT 'tr',
-    notification_sound BOOLEAN DEFAULT true,
-    desktop_notifications BOOLEAN DEFAULT true,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    id                     SERIAL PRIMARY KEY,
+    user_id                INTEGER UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    theme                  VARCHAR(10)  DEFAULT 'light'  CHECK (theme IN ('light', 'dark', 'system')),
+    font_size              INTEGER      DEFAULT 100      CHECK (font_size >= 70 AND font_size <= 150),
+    language               VARCHAR(5)   DEFAULT 'tr'     CHECK (language IN ('tr', 'en', 'de')),
+    sound_enabled          BOOLEAN DEFAULT true,
+    sound_volume           INTEGER DEFAULT 70             CHECK (sound_volume >= 0 AND sound_volume <= 100),
+    notifications_enabled  BOOLEAN DEFAULT true,
+    desktop_notifications  BOOLEAN DEFAULT true,
+    email_notifications    BOOLEAN DEFAULT false,
+    enter_to_send          BOOLEAN DEFAULT true,
+    mute_archived_chats    BOOLEAN DEFAULT true,
+    created_at             TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at             TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
 CREATE INDEX IF NOT EXISTS idx_user_preferences_user_id ON user_preferences(user_id);
+
+-- Mevcut tabloya eksik kolonları ekle (idempotent)
+ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS font_size INTEGER DEFAULT 100;
+ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS sound_enabled BOOLEAN DEFAULT true;
+ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS sound_volume INTEGER DEFAULT 70;
+ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS notifications_enabled BOOLEAN DEFAULT true;
+ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS email_notifications BOOLEAN DEFAULT false;
+ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS enter_to_send BOOLEAN DEFAULT true;
+ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS mute_archived_chats BOOLEAN DEFAULT true;
+
+-- Trigger: Yeni kullanıcı → otomatik preferences oluştur
+CREATE OR REPLACE FUNCTION create_user_preferences()
+RETURNS TRIGGER AS $$
+BEGIN
+    INSERT INTO user_preferences (user_id) VALUES (NEW.id)
+    ON CONFLICT (user_id) DO NOTHING;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trigger_create_user_preferences ON users;
+CREATE TRIGGER trigger_create_user_preferences
+    AFTER INSERT ON users FOR EACH ROW
+    EXECUTE FUNCTION create_user_preferences();
+
+-- Trigger: updated_at otomatik güncelleme
+CREATE OR REPLACE FUNCTION update_user_preferences_updated_at()
+RETURNS TRIGGER AS $$
+BEGIN
+    NEW.updated_at = CURRENT_TIMESTAMP;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trigger_update_user_preferences_timestamp ON user_preferences;
+CREATE TRIGGER trigger_update_user_preferences_timestamp
+    BEFORE UPDATE ON user_preferences FOR EACH ROW
+    EXECUTE FUNCTION update_user_preferences_updated_at();
+
+-- Mevcut kullanıcılar için eksik preferences kayıtlarını oluştur
+INSERT INTO user_preferences (user_id)
+SELECT id FROM users WHERE id NOT IN (SELECT user_id FROM user_preferences)
+ON CONFLICT (user_id) DO NOTHING;
 `,
 
-// ─── 5. PUSH SUBSCRIPTIONS ──────────────────────────────────────────────────
+// ═══════════════════════════════════════════════════════════════════════════
+// 5. PUSH SUBSCRIPTIONS — PWA bildirim abonelikleri
+// ═══════════════════════════════════════════════════════════════════════════
 `
 CREATE TABLE IF NOT EXISTS push_subscriptions (
-    id SERIAL PRIMARY KEY,
-    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    endpoint TEXT NOT NULL,
-    p256dh TEXT NOT NULL,
-    auth TEXT NOT NULL,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    id          SERIAL PRIMARY KEY,
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    endpoint    TEXT NOT NULL,
+    p256dh      TEXT NOT NULL,
+    auth        TEXT NOT NULL,
+    user_agent  TEXT,
+    created_at  TIMESTAMPTZ DEFAULT NOW(),
     UNIQUE(user_id, endpoint)
 );
+
 CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user_id ON push_subscriptions(user_id);
+
+-- Mevcut tabloya eksik kolonu ekle (idempotent)
+ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS user_agent TEXT;
+`,
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 6. EMAIL TEMPLATES — Mail şablonları
+// ═══════════════════════════════════════════════════════════════════════════
+`
+CREATE TABLE IF NOT EXISTS email_templates (
+    id            SERIAL PRIMARY KEY,
+    template_key  VARCHAR(50) UNIQUE NOT NULL,
+    subject       VARCHAR(255) NOT NULL,
+    html_content  TEXT NOT NULL,
+    variables     JSONB,
+    created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_email_templates_key ON email_templates(template_key);
+
+-- Varsayılan şablonları ekle (yoksa)
+INSERT INTO email_templates (template_key, subject, html_content, variables)
+VALUES (
+    'password_reset',
+    'Şifreniz Sıfırlandı - Kodbox Sohbet Paneli',
+    '<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; background-color: #f9f9f9;">
+      <div style="background-color: #fff; border-radius: 10px; padding: 30px; box-shadow: 0 2px 10px rgba(0,0,0,0.1);">
+        <div style="text-align: center; margin-bottom: 30px;"><h1 style="color: #333; margin: 0;">🔑 Şifreniz Sıfırlandı</h1></div>
+        <p style="color: #555; font-size: 16px; line-height: 1.6;">Merhaba <strong>{{fullName}}</strong>,</p>
+        <p style="color: #555; font-size: 16px; line-height: 1.6;">Sistem yöneticiniz tarafından şifreniz sıfırlanmıştır.</p>
+        <div style="background-color: #f0f8ff; border-left: 4px solid #007bff; padding: 15px; margin: 20px 0;">
+          <p style="margin: 5px 0; color: #333;"><strong>Kullanıcı Numarası:</strong> {{userNumber}}</p>
+          <p style="margin: 5px 0; color: #333;"><strong>Tek Seferlik Şifre:</strong> <span style="color: #d9534f; font-weight: bold;">{{temporaryPassword}}</span></p>
+        </div>
+        <div style="background-color: #fff3cd; border: 1px solid #ffc107; border-radius: 5px; padding: 15px; margin: 20px 0;">
+          <p style="margin: 0; color: #856404; font-size: 14px;">⚠️ Bu şifre tek kullanımlıktır. İlk girişte yeni şifre belirleyeceksiniz.</p>
+        </div>
+      </div>
+    </div>',
+    '{"fullName": "string", "userNumber": "string", "temporaryPassword": "string"}'::jsonb
+)
+ON CONFLICT (template_key) DO NOTHING;
+
+INSERT INTO email_templates (template_key, subject, html_content, variables)
+VALUES (
+    'new_user_created',
+    'Hesabınız Oluşturuldu - Kodbox Sohbet Paneli',
+    '<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; background-color: #f9f9f9;">
+      <div style="background-color: #fff; border-radius: 10px; padding: 30px; box-shadow: 0 2px 10px rgba(0,0,0,0.1);">
+        <div style="text-align: center; margin-bottom: 30px;"><h1 style="color: #333; margin: 0;">🎉 Hoşgeldiniz!</h1></div>
+        <p style="color: #555; font-size: 16px; line-height: 1.6;">Merhaba <strong>{{fullName}}</strong>,</p>
+        <p style="color: #555; font-size: 16px; line-height: 1.6;">Hesabınız başarıyla oluşturulmuştur.</p>
+        <div style="background-color: #f0f8ff; border-left: 4px solid #28a745; padding: 15px; margin: 20px 0;">
+          <p style="margin: 5px 0; color: #333;"><strong>Kullanıcı Numarası:</strong> {{userNumber}}</p>
+          <p style="margin: 5px 0; color: #333;"><strong>Tek Seferlik Şifre:</strong> <span style="color: #d9534f; font-weight: bold;">{{temporaryPassword}}</span></p>
+        </div>
+        <div style="background-color: #d1ecf1; border: 1px solid #bee5eb; border-radius: 5px; padding: 15px; margin: 20px 0;">
+          <p style="margin: 0; color: #0c5460; font-size: 14px;">ℹ️ İlk girişte güvenli bir şifre belirlemeniz istenecektir.</p>
+        </div>
+      </div>
+    </div>',
+    '{"fullName": "string", "userNumber": "string", "temporaryPassword": "string"}'::jsonb
+)
+ON CONFLICT (template_key) DO NOTHING;
+`,
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 7. TEMİZLİK — Eski/kullanılmayan fonksiyonları kaldır
+// ═══════════════════════════════════════════════════════════════════════════
+`
+-- Eski sistemden kalan fonksiyonlar (user_number bazlı _contacts, _chat)
+DROP FUNCTION IF EXISTS create_existing_user_tables() CASCADE;
+DROP FUNCTION IF EXISTS update_last_message(VARCHAR, VARCHAR, TEXT, TIMESTAMP) CASCADE;
+DROP FUNCTION IF EXISTS update_unread_count(VARCHAR, VARCHAR) CASCADE;
 `,
 
 ];
@@ -277,7 +476,6 @@ async function runMigrations() {
         await client.query(migrations[i]);
         console.log(`✅ Migration ${i + 1}/${migrations.length} tamamlandı`);
       } catch (err) {
-        // Mevcut constraint/index hataları normal — devam et
         if (err.code === '42P07' || err.code === '42710' || err.code === '23505') {
           console.log(`⚠️  Migration ${i + 1} zaten mevcut, atlandı`);
         } else {
