@@ -169,6 +169,7 @@ CREATE TRIGGER trigger_create_user_chat_tables
     EXECUTE FUNCTION create_user_chat_tables();
 
 -- ── Manuel çağrı: Mevcut kullanıcı için tablo oluşturma ──
+DROP FUNCTION IF EXISTS create_user_chat_tables_for_id(integer);
 CREATE OR REPLACE FUNCTION create_user_chat_tables_for_id(p_user_id INTEGER)
 RETURNS void AS $$
 DECLARE user_role VARCHAR(20);
