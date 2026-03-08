@@ -3,37 +3,38 @@ import { X, MessageSquarePlus, User, AlertCircle, ChevronDown } from 'lucide-rea
 import api from '../../../config/api';
 
 // En yaygın 30 ülke — ihtiyaç halinde genişletilebilir
+// localMin/localMax: yerel numara (ülke kodu olmadan) basamak sayısı
 const COUNTRIES = [
-  { code: 'TR', name: 'Türkiye',              dial: '90',  flag: '🇹🇷', placeholder: '532 123 45 67' },
-  { code: 'DE', name: 'Almanya',              dial: '49',  flag: '🇩🇪', placeholder: '151 234 56789' },
-  { code: 'US', name: 'ABD',                  dial: '1',   flag: '🇺🇸', placeholder: '212 345 6789' },
-  { code: 'GB', name: 'İngiltere',            dial: '44',  flag: '🇬🇧', placeholder: '7911 123456' },
-  { code: 'FR', name: 'Fransa',               dial: '33',  flag: '🇫🇷', placeholder: '6 12 34 56 78' },
-  { code: 'IT', name: 'İtalya',               dial: '39',  flag: '🇮🇹', placeholder: '312 345 6789' },
-  { code: 'NL', name: 'Hollanda',             dial: '31',  flag: '🇳🇱', placeholder: '6 12345678' },
-  { code: 'BE', name: 'Belçika',              dial: '32',  flag: '🇧🇪', placeholder: '470 12 34 56' },
-  { code: 'AT', name: 'Avusturya',            dial: '43',  flag: '🇦🇹', placeholder: '664 123456' },
-  { code: 'CH', name: 'İsviçre',              dial: '41',  flag: '🇨🇭', placeholder: '78 123 45 67' },
-  { code: 'ES', name: 'İspanya',              dial: '34',  flag: '🇪🇸', placeholder: '612 345 678' },
-  { code: 'PT', name: 'Portekiz',             dial: '351', flag: '🇵🇹', placeholder: '912 345 678' },
-  { code: 'PL', name: 'Polonya',              dial: '48',  flag: '🇵🇱', placeholder: '512 345 678' },
-  { code: 'RU', name: 'Rusya',                dial: '7',   flag: '🇷🇺', placeholder: '912 345-67-89' },
-  { code: 'UA', name: 'Ukrayna',              dial: '380', flag: '🇺🇦', placeholder: '50 123 4567' },
-  { code: 'AZ', name: 'Azerbaycan',           dial: '994', flag: '🇦🇿', placeholder: '50 123 45 67' },
-  { code: 'SA', name: 'Suudi Arabistan',      dial: '966', flag: '🇸🇦', placeholder: '50 123 4567' },
-  { code: 'AE', name: 'Birleşik Arap Emir.', dial: '971', flag: '🇦🇪', placeholder: '50 123 4567' },
-  { code: 'KW', name: 'Kuveyt',               dial: '965', flag: '🇰🇼', placeholder: '5012 3456' },
-  { code: 'QA', name: 'Katar',                dial: '974', flag: '🇶🇦', placeholder: '5012 3456' },
-  { code: 'BH', name: 'Bahreyn',              dial: '973', flag: '🇧🇭', placeholder: '3612 3456' },
-  { code: 'OM', name: 'Umman',                dial: '968', flag: '🇴🇲', placeholder: '9212 3456' },
-  { code: 'IQ', name: 'Irak',                 dial: '964', flag: '🇮🇶', placeholder: '791 234 5678' },
-  { code: 'EG', name: 'Mısır',                dial: '20',  flag: '🇪🇬', placeholder: '10 1234 5678' },
-  { code: 'LB', name: 'Lübnan',               dial: '961', flag: '🇱🇧', placeholder: '71 123 456' },
-  { code: 'JO', name: 'Ürdün',                dial: '962', flag: '🇯🇴', placeholder: '7 9012 3456' },
-  { code: 'MA', name: 'Fas',                  dial: '212', flag: '🇲🇦', placeholder: '6 12 34 56 78' },
-  { code: 'SY', name: 'Suriye',               dial: '963', flag: '🇸🇾', placeholder: '944 567 890' },
-  { code: 'CA', name: 'Kanada',               dial: '1',   flag: '🇨🇦', placeholder: '416 123 4567' },
-  { code: 'AU', name: 'Avustralya',           dial: '61',  flag: '🇦🇺', placeholder: '412 345 678' },
+  { code: 'TR', name: 'Türkiye',              dial: '90',  flag: '🇹🇷', placeholder: '532 123 45 67', localMin: 10, localMax: 10 },
+  { code: 'DE', name: 'Almanya',              dial: '49',  flag: '🇩🇪', placeholder: '151 234 56789', localMin: 10, localMax: 11 },
+  { code: 'US', name: 'ABD',                  dial: '1',   flag: '🇺🇸', placeholder: '212 345 6789',  localMin: 10, localMax: 10 },
+  { code: 'GB', name: 'İngiltere',            dial: '44',  flag: '🇬🇧', placeholder: '7911 123456',   localMin: 10, localMax: 10 },
+  { code: 'FR', name: 'Fransa',               dial: '33',  flag: '🇫🇷', placeholder: '6 12 34 56 78', localMin: 9,  localMax: 9  },
+  { code: 'IT', name: 'İtalya',               dial: '39',  flag: '🇮🇹', placeholder: '312 345 6789',  localMin: 9,  localMax: 10 },
+  { code: 'NL', name: 'Hollanda',             dial: '31',  flag: '🇳🇱', placeholder: '6 12345678',    localMin: 9,  localMax: 9  },
+  { code: 'BE', name: 'Belçika',              dial: '32',  flag: '🇧🇪', placeholder: '470 12 34 56',  localMin: 8,  localMax: 9  },
+  { code: 'AT', name: 'Avusturya',            dial: '43',  flag: '🇦🇹', placeholder: '664 123456',    localMin: 10, localMax: 11 },
+  { code: 'CH', name: 'İsviçre',              dial: '41',  flag: '🇨🇭', placeholder: '78 123 45 67',  localMin: 9,  localMax: 9  },
+  { code: 'ES', name: 'İspanya',              dial: '34',  flag: '🇪🇸', placeholder: '612 345 678',   localMin: 9,  localMax: 9  },
+  { code: 'PT', name: 'Portekiz',             dial: '351', flag: '🇵🇹', placeholder: '912 345 678',   localMin: 9,  localMax: 9  },
+  { code: 'PL', name: 'Polonya',              dial: '48',  flag: '🇵🇱', placeholder: '512 345 678',   localMin: 9,  localMax: 9  },
+  { code: 'RU', name: 'Rusya',                dial: '7',   flag: '🇷🇺', placeholder: '912 345-67-89', localMin: 10, localMax: 10 },
+  { code: 'UA', name: 'Ukrayna',              dial: '380', flag: '🇺🇦', placeholder: '50 123 4567',   localMin: 9,  localMax: 9  },
+  { code: 'AZ', name: 'Azerbaycan',           dial: '994', flag: '🇦🇿', placeholder: '50 123 45 67',  localMin: 9,  localMax: 9  },
+  { code: 'SA', name: 'Suudi Arabistan',      dial: '966', flag: '🇸🇦', placeholder: '50 123 4567',   localMin: 9,  localMax: 9  },
+  { code: 'AE', name: 'Birleşik Arap Emir.', dial: '971', flag: '🇦🇪', placeholder: '50 123 4567',   localMin: 9,  localMax: 9  },
+  { code: 'KW', name: 'Kuveyt',               dial: '965', flag: '🇰🇼', placeholder: '5012 3456',     localMin: 8,  localMax: 8  },
+  { code: 'QA', name: 'Katar',                dial: '974', flag: '🇶🇦', placeholder: '5012 3456',     localMin: 8,  localMax: 8  },
+  { code: 'BH', name: 'Bahreyn',              dial: '973', flag: '🇧🇭', placeholder: '3612 3456',     localMin: 8,  localMax: 8  },
+  { code: 'OM', name: 'Umman',                dial: '968', flag: '🇴🇲', placeholder: '9212 3456',     localMin: 8,  localMax: 8  },
+  { code: 'IQ', name: 'Irak',                 dial: '964', flag: '🇮🇶', placeholder: '791 234 5678',  localMin: 10, localMax: 10 },
+  { code: 'EG', name: 'Mısır',                dial: '20',  flag: '🇪🇬', placeholder: '10 1234 5678',  localMin: 10, localMax: 10 },
+  { code: 'LB', name: 'Lübnan',               dial: '961', flag: '🇱🇧', placeholder: '71 123 456',    localMin: 7,  localMax: 8  },
+  { code: 'JO', name: 'Ürdün',                dial: '962', flag: '🇯🇴', placeholder: '7 9012 3456',   localMin: 9,  localMax: 9  },
+  { code: 'MA', name: 'Fas',                  dial: '212', flag: '🇲🇦', placeholder: '6 12 34 56 78', localMin: 9,  localMax: 9  },
+  { code: 'SY', name: 'Suriye',               dial: '963', flag: '🇸🇾', placeholder: '944 567 890',   localMin: 9,  localMax: 9  },
+  { code: 'CA', name: 'Kanada',               dial: '1',   flag: '🇨🇦', placeholder: '416 123 4567',  localMin: 10, localMax: 10 },
+  { code: 'AU', name: 'Avustralya',           dial: '61',  flag: '🇦🇺', placeholder: '412 345 678',   localMin: 9,  localMax: 9  },
 ];
 
 const LS_KEY = 'newchat_last_country';
@@ -95,11 +96,18 @@ const NewChatModal = ({ show, onClose, onSuccess }) => {
   };
 
   const handlePhoneChange = (e) => {
-    // Sadece rakam, başındaki 0'ları otomatik sil
+    // Sadece rakam
     let val = e.target.value.replace(/\D/g, '');
+    // Başındaki 0'ları sil
     if (val.startsWith('0')) val = val.replace(/^0+/, '');
+    // Seçili ülkenin dial koduyla başlıyorsa otomatik kırp ve uyar
+    if (val.startsWith(selectedCountry.dial)) {
+      val = val.slice(selectedCountry.dial.length);
+      setError(`Ülke kodunu (+${selectedCountry.dial}) tekrar girmeyin — zaten seçili. Yerel numarayı girin.`);
+    } else {
+      if (error) setError('');
+    }
     setPhoneNumber(val);
-    if (error) setError('');
   };
 
   const filteredCountries = search
@@ -117,8 +125,12 @@ const NewChatModal = ({ show, onClose, onSuccess }) => {
       setError('Telefon numarası gerekli');
       return;
     }
-    if (local.length < 5 || local.length > 13) {
-      setError('Numara çok kısa veya çok uzun');
+    const { localMin, localMax, name: countryName } = selectedCountry;
+    if (local.length < localMin || local.length > localMax) {
+      const range = localMin === localMax
+        ? `${localMin} rakam`
+        : `${localMin}–${localMax} rakam`;
+      setError(`${countryName} numaraları ${range} olmalı (girilen: ${local.length} rakam)`);
       return;
     }
 
@@ -251,7 +263,7 @@ const NewChatModal = ({ show, onClose, onSuccess }) => {
                 placeholder={selectedCountry.placeholder}
                 value={phoneNumber}
                 onChange={handlePhoneChange}
-                maxLength={13}
+                maxLength={selectedCountry.localMax}
                 className="flex-1 min-w-0 px-4 py-2.5 rounded-xl border border-gray-300 dark:border-d-border bg-gray-50 dark:bg-d-search text-gray-900 dark:text-d-text placeholder:text-gray-400 dark:placeholder:text-d-muted focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 transition-all text-sm"
               />
             </div>
