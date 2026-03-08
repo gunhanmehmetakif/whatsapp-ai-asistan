@@ -1,5 +1,5 @@
 import { createContext, useState, useContext, useEffect, useCallback } from 'react';
-import api from '../config/api';
+import api, { scheduleProactiveRefresh, cancelProactiveRefresh } from '../config/api';
 import { tokenStorage } from '../utils/tokenStorage';
 
 const AuthContext = createContext(null);
@@ -11,6 +11,7 @@ export const AuthProvider = ({ children }) => {
   // Oturumu tamamen temizle
   const clearSession = useCallback(() => {
     tokenStorage.clear();
+    cancelProactiveRefresh();
     setUser(null);
   }, []);
 
@@ -36,6 +37,8 @@ export const AuthProvider = ({ children }) => {
           const res = await api.get('/auth/me');
           tokenStorage.setUser(res.data);
           setUser(res.data);
+          // Proaktif token yenilemeyi başlat
+          scheduleProactiveRefresh(token);
         } catch (err) {
           // 401 alırsa interceptor otomatik refresh deneyecek
           // Refresh da başarısızsa session-expired event'i tetiklenir
@@ -57,6 +60,7 @@ export const AuthProvider = ({ children }) => {
           tokenStorage.setRefresh(newRefresh);
           tokenStorage.setUser(userData);
           setUser(userData);
+          scheduleProactiveRefresh(newToken);
         } catch {
           clearSession();
         } finally {
@@ -85,6 +89,7 @@ export const AuthProvider = ({ children }) => {
     tokenStorage.setRefresh(refreshToken);
     tokenStorage.setUser(userData);
     setUser(userData);
+    scheduleProactiveRefresh(token);
     
     return userData;
   };

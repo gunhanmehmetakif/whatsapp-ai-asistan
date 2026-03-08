@@ -10,8 +10,57 @@ const { verifyToken } = require('../middleware/auth');
 const { sendPasswordResetEmail } = require('../services/emailService');
 
 // ─── Refresh Token Ayarları ─────────────────────────────────────────────
-const ACCESS_TOKEN_EXPIRY = '15m';           // Access token: 15 dakika
-const REFRESH_TOKEN_EXPIRY_DAYS = 30;        // Refresh token: 30 gün
+const ACCESS_TOKEN_EXPIRY = '15m';    // Access token: 15 dakika
+const REFRESH_TOKEN_EXPIRY_DAYS = 90; // Refresh token: 90 gün (sliding window)
+
+/**
+ * User-Agent string'den okunabilir cihaz adı ve türü üret.
+ * Harici paket gerektirmez.
+ */
+function parseUserAgent(ua) {
+  if (!ua) return { name: 'Bilinmeyen Cihaz', type: 'desktop' };
+
+  let browser = 'Tarayıcı';
+  let os = '';
+  let type = 'desktop';
+
+  // Tarayıcı tespiti (öncelik sırası: Edge > Opera > Chrome > Firefox > Safari)
+  if (/Edg\/([\d]+)/.test(ua)) {
+    const v = ua.match(/Edg\/([\d]+)/);
+    browser = `Edge${v ? ' ' + v[1] : ''}`;
+  } else if (/OPR\/([\d]+)/.test(ua)) {
+    const v = ua.match(/OPR\/([\d]+)/);
+    browser = `Opera${v ? ' ' + v[1] : ''}`;
+  } else if (/Chrome\/([\d]+)/.test(ua)) {
+    const v = ua.match(/Chrome\/([\d]+)/);
+    browser = `Chrome${v ? ' ' + v[1] : ''}`;
+  } else if (/Firefox\/([\d]+)/.test(ua)) {
+    const v = ua.match(/Firefox\/([\d]+)/);
+    browser = `Firefox${v ? ' ' + v[1] : ''}`;
+  } else if (/Version\/([\d]+).*Safari/.test(ua)) {
+    const v = ua.match(/Version\/([\d]+)/);
+    browser = `Safari${v ? ' ' + v[1] : ''}`;
+  } else if (/Safari/.test(ua)) {
+    browser = 'Safari';
+  }
+
+  // İşletim sistemi ve cihaz türü tespiti
+  if (/iPhone/.test(ua)) {
+    os = 'iPhone'; type = 'mobile';
+  } else if (/iPad/.test(ua)) {
+    os = 'iPad'; type = 'tablet';
+  } else if (/Android/.test(ua)) {
+    os = 'Android'; type = /Mobile/.test(ua) ? 'mobile' : 'tablet';
+  } else if (/Windows NT/.test(ua)) {
+    os = 'Windows';
+  } else if (/Macintosh|Mac OS X/.test(ua)) {
+    os = 'macOS';
+  } else if (/Linux/.test(ua)) {
+    os = 'Linux';
+  }
+
+  return { name: os ? `${browser} - ${os}` : browser, type };
+}
 
 /** Rastgele refresh token üret */
 function generateRefreshToken() {
@@ -23,31 +72,43 @@ function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
 
-/** Refresh token'ı DB'ye kaydet */
+/** Refresh token'ı DB'ye kaydet — oturum ID'sini döndürür */
 async function saveRefreshToken(userId, rawToken, req) {
   const tokenHash = hashToken(rawToken);
   const deviceInfo = req.headers['user-agent'] || '';
-  const ip = req.headers['x-forwarded-for'] || req.ip || '';
+  // Gerçek istemci IP'si (Nginx reverse proxy arkasından)
+  const ip = (req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim();
+  const { name: deviceName, type: deviceType } = parseUserAgent(deviceInfo);
   const expiresAt = new Date(Date.now() + REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000);
 
-  // Aynı cihazdan eski tokenları iptal et
+  // Aynı cihazdan eski aktif tokenları iptal et (aynı browser/UA ile gelen)
   await pool.query(
-    `UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP 
+    `UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP
      WHERE user_id = $1 AND device_info = $2 AND revoked_at IS NULL`,
     [userId, deviceInfo]
   );
 
-  await pool.query(
-    `INSERT INTO refresh_tokens (user_id, token_hash, device_info, ip_address, expires_at)
-     VALUES ($1, $2, $3, $4, $5)`,
-    [userId, tokenHash, deviceInfo, ip, expiresAt]
+  const result = await pool.query(
+    `INSERT INTO refresh_tokens
+       (user_id, token_hash, device_info, device_name, device_type, ip_address, expires_at, last_used_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, CURRENT_TIMESTAMP)
+     RETURNING id`,
+    [userId, tokenHash, deviceInfo, deviceName, deviceType, ip, expiresAt]
   );
+
+  return result.rows[0].id; // oturum (session) ID
 }
 
-/** Access token oluştur (kısa ömürlü) */
-function createAccessToken(user) {
+/** Access token oluştur — isteğe bağlı oturum ID'si embed edilir */
+function createAccessToken(user, sessionId = null) {
   return jwt.sign(
-    { id: user.id, userNumber: user.user_number, role: user.role, isFirstLogin: user.is_first_login },
+    {
+      id: user.id,
+      userNumber: user.user_number,
+      role: user.role,
+      isFirstLogin: user.is_first_login,
+      ...(sessionId && { sid: sessionId }),
+    },
     process.env.JWT_SECRET,
     { expiresIn: ACCESS_TOKEN_EXPIRY }
   );
@@ -120,11 +181,10 @@ router.post('/login', [
     );
 
     // Access token (kısa ömürlü)
-    const token = createAccessToken(user);
-
-    // Refresh token (uzun ömürlü)
+    // Refresh token (uzun ömürlü) — oturum ID'si access token'a embed edilir
     const refreshToken = generateRefreshToken();
-    await saveRefreshToken(user.id, refreshToken, req);
+    const sessionId = await saveRefreshToken(user.id, refreshToken, req);
+    const token = createAccessToken(user, sessionId);
 
     res.json({
       message: 'Giriş başarılı',
@@ -202,18 +262,17 @@ router.post('/change-password', verifyToken, [
       [hashedPassword, userId]
     );
 
-    // Yeni access token oluştur
-    const updatedUser = { ...user, is_first_login: false };
-    const newToken = createAccessToken(updatedUser);
-
-    // Yeni refresh token oluştur
+    // Yeni refresh token oluştur (şifre değişince tüm eski oturumlar kapatılır)
     const newRefreshToken = generateRefreshToken();
-    // Eski refresh tokenları iptal et
     await pool.query(
       `UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = $1 AND revoked_at IS NULL`,
       [userId]
     );
-    await saveRefreshToken(userId, newRefreshToken, req);
+    const newSessionId = await saveRefreshToken(userId, newRefreshToken, req);
+
+    // Yeni access token oluştur
+    const updatedUser = { ...user, is_first_login: false };
+    const newToken = createAccessToken(updatedUser, newSessionId);
 
     res.json({ 
       message: 'Şifre başarıyla değiştirildi',
@@ -333,7 +392,6 @@ router.post('/refresh-token', [
 
     // Kullanıcı aktif mi?
     if (!row.is_active) {
-      // Token'ı iptal et
       await pool.query(
         `UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE token_hash = $1`,
         [tokenHash]
@@ -341,16 +399,16 @@ router.post('/refresh-token', [
       return res.status(401).json({ error: 'Hesap devre dışı' });
     }
 
-    // Yeni access token oluştur
-    const newAccessToken = createAccessToken(row);
-
-    // Refresh token rotation: eski token'ı iptal et, yenisini oluştur (güvenlik)
+    // Refresh token rotation: eski token'ı iptal et, yenisini oluştur
     await pool.query(
       `UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE token_hash = $1`,
       [tokenHash]
     );
     const newRefreshToken = generateRefreshToken();
-    await saveRefreshToken(row.user_id, newRefreshToken, req);
+    const newSessionId = await saveRefreshToken(row.user_id, newRefreshToken, req);
+
+    // Sliding window: access token'a yeni session_id embed et
+    const newAccessToken = createAccessToken(row, newSessionId);
 
     res.json({
       token: newAccessToken,
@@ -403,6 +461,108 @@ router.post('/logout-all', verifyToken, async (req, res) => {
   } catch (error) {
     console.error('Logout all error:', error);
     res.status(500).json({ error: 'Tüm oturumlardan çıkış sırasında bir hata oluştu' });
+  }
+});
+
+// ─── Aktif Oturumları Listele (WhatsApp benzeri cihaz yönetimi) ───────────
+router.get('/sessions', verifyToken, async (req, res) => {
+  try {
+    const sessions = await pool.query(
+      `SELECT id, device_name, device_type, ip_address, last_used_at, created_at
+       FROM refresh_tokens
+       WHERE user_id = $1
+         AND revoked_at IS NULL
+         AND expires_at > CURRENT_TIMESTAMP
+       ORDER BY last_used_at DESC`,
+      [req.user.id]
+    );
+
+    // Access token'daki session_id ile "bu cihaz" tespiti yap
+    const currentSessionId = req.user.sid || null;
+
+    const result = sessions.rows.map(s => ({
+      id: s.id,
+      deviceName: s.device_name || 'Bilinmeyen Cihaz',
+      deviceType: s.device_type || 'desktop',
+      ipAddress: s.ip_address,
+      lastUsedAt: s.last_used_at,
+      createdAt: s.created_at,
+      isCurrent: s.id === currentSessionId,
+    }));
+
+    res.json({ sessions: result });
+  } catch (error) {
+    console.error('Get sessions error:', error);
+    res.status(500).json({ error: 'Oturumlar alınamadı' });
+  }
+});
+
+// ─── Belirli bir oturumu sonlandır ───────────────────────────────────────
+router.delete('/sessions/:id', verifyToken, async (req, res) => {
+  try {
+    const sessionId = parseInt(req.params.id, 10);
+    if (isNaN(sessionId)) {
+      return res.status(400).json({ error: 'Geçersiz oturum ID' });
+    }
+
+    // Sadece kendi oturumunu kapatabilir
+    const result = await pool.query(
+      `UPDATE refresh_tokens
+       SET revoked_at = CURRENT_TIMESTAMP
+       WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
+       RETURNING id`,
+      [sessionId, req.user.id]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'Oturum bulunamadı' });
+    }
+
+    // Uzak oturumu gerçek zamanlı Socket.IO ile bildir
+    const io = req.app.get('io');
+    if (io) {
+      io.to(`user_${req.user.id}`).emit('session:terminated', { sessionId });
+    }
+
+    res.json({ message: 'Oturum sonlandırıldı' });
+  } catch (error) {
+    console.error('Delete session error:', error);
+    res.status(500).json({ error: 'Oturum sonlandırılamadı' });
+  }
+});
+
+// ─── Diğer tüm oturumları sonlandır (mevcut oturum hariç) ────────────────
+router.delete('/sessions', verifyToken, async (req, res) => {
+  try {
+    const currentSessionId = req.user.sid || null;
+
+    let query, params;
+    if (currentSessionId) {
+      query = `UPDATE refresh_tokens
+               SET revoked_at = CURRENT_TIMESTAMP
+               WHERE user_id = $1 AND id != $2 AND revoked_at IS NULL
+               RETURNING id`;
+      params = [req.user.id, currentSessionId];
+    } else {
+      query = `UPDATE refresh_tokens
+               SET revoked_at = CURRENT_TIMESTAMP
+               WHERE user_id = $1 AND revoked_at IS NULL
+               RETURNING id`;
+      params = [req.user.id];
+    }
+
+    await pool.query(query, params);
+
+    // Uzak oturumları Socket.IO ile bildir
+    const io = req.app.get('io');
+    if (io) {
+      io.to(`user_${req.user.id}`).emit('session:terminated', { all: true, exceptSessionId: currentSessionId });
+    }
+
+    res.json({ message: 'Diğer tüm oturumlar sonlandırıldı' });
+  } catch (error) {
+    console.error('Delete all sessions error:', error);
+    res.status(500).json({ error: 'Oturumlar sonlandırılamadı' });
   }
 });
 

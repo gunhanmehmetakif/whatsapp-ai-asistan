@@ -1,4 +1,4 @@
-import { ArrowLeft, Monitor, Key, Lock, MessageSquare, Bell, Video, User, LogOut } from 'lucide-react';
+import { ArrowLeft, Monitor, Key, Lock, MessageSquare, Bell, Video, User, LogOut, Smartphone } from 'lucide-react';
 
 const SettingCategory = ({ icon: Icon, title, subtitle, isSelected, onClick }) => {
   return (
@@ -56,6 +56,12 @@ const SettingsPanel = ({ setViewMode, selectedCategory, setSelectedCategory, use
       icon: Key,
       title: 'Güvenlik',
       subtitle: 'Şifre değiştir',
+    },
+    {
+      id: 'sessions',
+      icon: Smartphone,
+      title: 'Aktif Oturumlar',
+      subtitle: 'Bağlı cihazları yönet',
     },
   ];
 

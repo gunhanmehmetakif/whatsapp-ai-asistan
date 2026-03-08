@@ -1,5 +1,6 @@
 import React from 'react';
 import { ArrowLeft } from 'lucide-react';
+import SessionsPanel from './SessionsPanel';
 
 const GeneralSettings = ({ appSettings, onThemeChange, onFontSizeChange, onLanguageChange }) => (
   <div className="space-y-6">
@@ -478,6 +479,7 @@ const SettingDetail = ({
     chats: 'Sohbetler',
     notifications: 'Bildirimler',
     security: 'Güvenlik',
+    sessions: 'Aktif Oturumlar',
   };
 
   const renderContent = () => {
@@ -525,6 +527,8 @@ const SettingDetail = ({
           passwordError={passwordError}
           passwordSuccess={passwordSuccess}
         />;
+      case 'sessions':
+        return <SessionsPanel />;
       default:
         return (
           <div className="flex items-center justify-center h-full">

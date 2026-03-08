@@ -281,25 +281,36 @@ $$ LANGUAGE plpgsql;
 // ═══════════════════════════════════════════════════════════════════════════
 `
 CREATE TABLE IF NOT EXISTS refresh_tokens (
-    id         SERIAL PRIMARY KEY,
-    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    token_hash VARCHAR(255) NOT NULL,
-    device_info TEXT DEFAULT '',
-    ip_address VARCHAR(45) DEFAULT '',
-    expires_at TIMESTAMP NOT NULL,
-    revoked_at TIMESTAMP DEFAULT NULL,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    id           SERIAL PRIMARY KEY,
+    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash   VARCHAR(255) NOT NULL,
+    device_info  TEXT DEFAULT '',
+    device_name  VARCHAR(150) DEFAULT '',
+    device_type  VARCHAR(20)  DEFAULT 'desktop',
+    ip_address   VARCHAR(45)  DEFAULT '',
+    expires_at   TIMESTAMP NOT NULL,
+    revoked_at   TIMESTAMP DEFAULT NULL,
+    last_used_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    created_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user_id    ON refresh_tokens(user_id);
 CREATE INDEX IF NOT EXISTS idx_refresh_tokens_token_hash ON refresh_tokens(token_hash);
 CREATE INDEX IF NOT EXISTS idx_refresh_tokens_expires_at ON refresh_tokens(expires_at);
 
+-- Mevcut tabloya eksik kolonları ekle (idempotent)
+ALTER TABLE refresh_tokens ADD COLUMN IF NOT EXISTS device_name  VARCHAR(150) DEFAULT '';
+ALTER TABLE refresh_tokens ADD COLUMN IF NOT EXISTS device_type  VARCHAR(20)  DEFAULT 'desktop';
+ALTER TABLE refresh_tokens ADD COLUMN IF NOT EXISTS last_used_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP;
+
 CREATE OR REPLACE FUNCTION cleanup_expired_refresh_tokens()
 RETURNS INTEGER AS $$
 DECLARE deleted_count INTEGER;
 BEGIN
-    DELETE FROM refresh_tokens WHERE expires_at < CURRENT_TIMESTAMP OR revoked_at IS NOT NULL;
+    -- Süresi dolmuş token'ları ve revoke edilip 1 saatten uzun sürmüş token'ları temizle
+    DELETE FROM refresh_tokens
+    WHERE expires_at < CURRENT_TIMESTAMP
+       OR (revoked_at IS NOT NULL AND revoked_at < CURRENT_TIMESTAMP - INTERVAL '1 hour');
     GET DIAGNOSTICS deleted_count = ROW_COUNT;
     RETURN deleted_count;
 END;

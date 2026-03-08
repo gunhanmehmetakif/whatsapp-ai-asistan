@@ -15,6 +15,65 @@ const api = axios.create({
   },
 });
 
+// ─── JWT Decode (harici paket gerektirmez) ────────────────────────────
+function decodeJwt(token) {
+  try {
+    const payload = token.split('.')[1];
+    return JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')));
+  } catch {
+    return null;
+  }
+}
+
+// ─── Proaktif Token Yenileme ──────────────────────────────────────────
+let proactiveRefreshTimer = null;
+
+function cancelProactiveRefresh() {
+  if (proactiveRefreshTimer) {
+    clearTimeout(proactiveRefreshTimer);
+    proactiveRefreshTimer = null;
+  }
+}
+
+/**
+ * Access token süresi dolmadan 2 dakika önce sessizce yenile.
+ * Kullanıcı asla 401 görmez.
+ */
+function scheduleProactiveRefresh(token) {
+  cancelProactiveRefresh();
+  const decoded = decodeJwt(token);
+  if (!decoded || !decoded.exp) return;
+
+  const expiresInMs = decoded.exp * 1000 - Date.now();
+  const refreshInMs = expiresInMs - 2 * 60 * 1000; // 2 dk önce
+
+  if (refreshInMs <= 0) return; // Zaten çok geç, reactive refresh devreye girer
+
+  proactiveRefreshTimer = setTimeout(async () => {
+    const refreshToken = tokenStorage.getRefresh();
+    if (!refreshToken) return;
+
+    try {
+      const response = await axios.post(`${API_URL}/auth/refresh-token`, { refreshToken });
+      const { token: newToken, refreshToken: newRefreshToken, user } = response.data;
+
+      tokenStorage.set(newToken);
+      tokenStorage.setRefresh(newRefreshToken);
+      if (user) tokenStorage.setUser(user);
+
+      // Socket.IO'ya yeni token'ı bildir
+      window.dispatchEvent(new CustomEvent('auth:token-refreshed', { detail: { token: newToken } }));
+
+      // Bir sonraki proaktif yenilemeyi planla
+      scheduleProactiveRefresh(newToken);
+    } catch {
+      // Proaktif yenileme başarısız → reaktif (interceptor) devreye girecek
+    }
+  }, refreshInMs);
+}
+
+export { scheduleProactiveRefresh, cancelProactiveRefresh };
+
 // ─── Request interceptor — Token ekleme ────────────────────────────────
 api.interceptors.request.use(
   (config) => {
@@ -95,9 +154,35 @@ api.interceptors.response.use(
         processQueue(null, newToken);
         isRefreshing = false;
 
+        // Socket.IO'ya yeni token'ı bildir
+        window.dispatchEvent(new CustomEvent('auth:token-refreshed', { detail: { token: newToken } }));
+
+        // Proaktif yenilemeyi yeniden planla
+        scheduleProactiveRefresh(newToken);
+
         // Orijinal isteği yeni token ile tekrar gönder
         originalRequest.headers.Authorization = `Bearer ${newToken}`;
         return api(originalRequest);
+      } catch (refreshError) {
+        processQueue(refreshError);
+        isRefreshing = false;
+
+        // Refresh token da geçersiz → oturumu temizle
+        tokenStorage.clear();
+        cancelProactiveRefresh();
+
+        // AuthContext'in oturumu kapatmasını tetikle (custom event)
+        window.dispatchEvent(new CustomEvent('auth:session-expired'));
+
+        return Promise.reject(refreshError);
+      }
+    }
+
+    return Promise.reject(error);
+  }
+);
+
+export default api;
       } catch (refreshError) {
         processQueue(refreshError);
         isRefreshing = false;

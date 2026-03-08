@@ -150,6 +150,21 @@ io.on('connection', (socket) => {
   // Kullanıcıya kendi room'una ekle (private mesajlar için)
   socket.join(`user_${socket.userId}`);
 
+  // Frontend yeni access token aldığında socket middleware'i güncelle
+  // (proaktif yenileme sonrası socket.auth güncellenir, burada onaylanır)
+  socket.on('auth:reauth', (data) => {
+    try {
+      const { token } = data || {};
+      if (!token) return;
+      const decoded = jwt.verify(token, process.env.JWT_SECRET);
+      socket.userId = decoded.id;
+      socket.userNumber = decoded.userNumber;
+      socket.role = decoded.role;
+    } catch {
+      // Geçersiz token → sessizce yok say (disconnect etme, eski token hala geçerli olabilir)
+    }
+  });
+
   socket.on('disconnect', () => {
     console.log(`❌ User disconnected: ${socket.userNumber} (ID: ${socket.userId})`);
     connectedUsers.delete(socket.userId);
