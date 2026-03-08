@@ -542,7 +542,8 @@ router.get('/templates', verifyToken, async (req, res) => {
     });
 
   } catch (error) {
-    console.error('Templates fetch error:', error.message);
+    const n8nBody = error.response?.data;
+    console.error('Templates fetch error:', error.message, '| n8n response:', JSON.stringify(n8nBody).substring(0, 300));
     res.status(500).json({ error: 'Template listesi alınamadı: ' + error.message });
   }
 });
