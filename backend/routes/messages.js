@@ -652,7 +652,7 @@ router.post('/send-template', verifyToken, [
           template_language,
           template_variables,
           zaman: newMessage.zaman
-        }, { timeout: 15000 });
+        }, { timeout: 30000 });
 
         webhookSuccess = true;
 
@@ -677,11 +677,17 @@ router.post('/send-template', verifyToken, [
 
       } catch (webhookErr) {
         webhookError = webhookErr.message;
-        await pool.query(
-          `UPDATE "${userId}_chat" SET mesaj_durumu = 'failed' WHERE id = $1`,
-          [newMessage.id]
-        );
-        newMessage.mesaj_durumu = 'failed';
+        const isTimeout = webhookErr.code === 'ECONNABORTED' ||
+                          webhookErr.message?.includes('timeout');
+        if (!isTimeout) {
+          await pool.query(
+            `UPDATE "${userId}_chat" SET mesaj_durumu = 'failed' WHERE id = $1`,
+            [newMessage.id]
+          );
+          newMessage.mesaj_durumu = 'failed';
+        } else {
+          console.warn(`⚠️ [Template] Webhook timeout: User ${userId} — mesaj pending olarak bırakıldı`);
+        }
       }
     }
 
@@ -826,7 +832,7 @@ router.post('/send', verifyToken, [
           ...(replied_to_whatsapp_id && { context_message_id: replied_to_whatsapp_id }),
           zaman: newMessage.zaman
         }, {
-          timeout: 10000,
+          timeout: 30000,
           headers: { 'Content-Type': 'application/json' }
         });
 
@@ -857,12 +863,22 @@ router.post('/send', verifyToken, [
         console.error('Webhook error:', webhookErr.message);
         webhookError = webhookErr.message;
 
-        // Webhook başarısızsa mesaj durumunu güncelle
-        await pool.query(
-          `UPDATE "${userId}_chat" SET mesaj_durumu = $1 WHERE id = $2`,
-          ['failed', newMessage.id]
-        );
-        newMessage.mesaj_durumu = 'failed';
+        // Timeout: n8n yavaş yanıt verdi ama mesajı göndermiş olabilir.
+        // 'failed' YAPMA — durum null (pending) kalsın. WhatsApp'tan
+        // status webhook gelirse whatsapp_message_id olmadığı için bulamaz;
+        // ama kullanıcı en azından yanlış 'X' görmez.
+        // Gerçek hata (n8n 4xx/5xx, ağ hatası): failed yap.
+        const isTimeout = webhookErr.code === 'ECONNABORTED' ||
+                          webhookErr.message?.includes('timeout');
+        if (!isTimeout) {
+          await pool.query(
+            `UPDATE "${userId}_chat" SET mesaj_durumu = $1 WHERE id = $2`,
+            ['failed', newMessage.id]
+          );
+          newMessage.mesaj_durumu = 'failed';
+        } else {
+          console.warn(`⚠️ Webhook timeout: User ${userId} — mesaj pending olarak bırakıldı`);
+        }
       }
     } else {
       console.warn(`User ${userId} has no webhook URL configured`);
