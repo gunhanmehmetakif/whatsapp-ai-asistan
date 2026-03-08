@@ -216,9 +216,19 @@ io.on('connection', (socket) => {
       const { token } = data || {};
       if (!token) return;
       const decoded = jwt.verify(token, process.env.JWT_SECRET);
+
+      // Eski userId'yi map'den temizle (memory leak + stale ref koruması)
+      if (socket.userId !== decoded.id) {
+        connectedUsers.delete(socket.userId);
+        socket.leave(`user_${socket.userId}`);
+      }
+
       socket.userId = decoded.id;
       socket.userNumber = decoded.userNumber;
       socket.role = decoded.role;
+
+      connectedUsers.set(socket.userId, socket.id);
+      socket.join(`user_${socket.userId}`);
     } catch {
       // Geçersiz token → sessizce yok say (disconnect etme, eski token hala geçerli olabilir)
     }
