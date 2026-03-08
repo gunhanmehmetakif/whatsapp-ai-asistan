@@ -88,6 +88,34 @@ app.use(cookieParser()); // HttpOnly cookie okuma (refresh token)
 // app.use('/uploads', express.static(...));  -- kaldırıldı
 
 const path = require('path');
+const axios = require('axios');
+const pool = require('./config/database');
+
+// ─── Alert Servisi ───────────────────────────────────────────────────────────
+// Kritik hatalar n8n webhook'una bildirilir
+const ALERT_WEBHOOK = process.env.ALERT_WEBHOOK_URL;
+let lastAlertTime = 0;
+const ALERT_COOLDOWN_MS = 60 * 1000; // Aynı hata için 1 dakikada bir alert
+
+async function sendAlert(title, message, level = 'ERROR') {
+  if (!ALERT_WEBHOOK) return;
+
+  const now = Date.now();
+  if (now - lastAlertTime < ALERT_COOLDOWN_MS) return; // flood koruma
+  lastAlertTime = now;
+
+  try {
+    await axios.post(ALERT_WEBHOOK, {
+      alert_level: level,
+      title,
+      message: String(message).substring(0, 500),
+      server: 'sohbet.example.com',
+      timestamp: new Date().toISOString()
+    }, { timeout: 5000 });
+  } catch {
+    // Alert gönderimi başarısız olursa sonsuz döngü riski var, sessizce geç
+  }
+}
 
 // Routes
 const authRoutes = require('./routes/auth');
@@ -98,11 +126,42 @@ const preferencesRoutes = require('./routes/preferences');
 const supportRoutes = require('./routes/support');
 const pushRoutes = require('./routes/push');
 
-// Test endpoint
-app.get('/api/health', (req, res) => {
-  res.json({ 
-    status: 'OK', 
-    message: 'Sohbet Paneli API çalışıyor',
+// Health check — DB + R2 durumunu kontrol eder
+// Coolify / UptimeRobot bu endpoint'i ping'ler
+app.get('/api/health', async (req, res) => {
+  const checks = { db: false, r2: false };
+  let dbMs = null;
+  let r2Ms = null;
+
+  // DB kontrol
+  try {
+    const t0 = Date.now();
+    await pool.query('SELECT 1');
+    dbMs = Date.now() - t0;
+    checks.db = true;
+  } catch (e) {
+    console.error('[Health] DB hatası:', e.message);
+  }
+
+  // R2 kontrol (storageService başlamadıysa atla)
+  try {
+    const storage = require('./services/storageService');
+    const t0 = Date.now();
+    const testKey = '_health/ping.txt';
+    await storage.upload(testKey, Buffer.from('ok'), 'text/plain');
+    await storage.deleteObject(testKey);
+    r2Ms = Date.now() - t0;
+    checks.r2 = true;
+  } catch (e) {
+    console.error('[Health] R2 hatası:', e.message);
+  }
+
+  const allOk = checks.db && checks.r2;
+  res.status(allOk ? 200 : 503).json({
+    status: allOk ? 'OK' : 'DEGRADED',
+    checks,
+    latency: { db_ms: dbMs, r2_ms: r2Ms },
+    uptime_s: Math.floor(process.uptime()),
     timestamp: new Date().toISOString()
   });
 });
@@ -186,7 +245,23 @@ app.use((req, res) => {
 // Error handler
 app.use((err, req, res, next) => {
   console.error(err.stack);
+  // 500 hatalarını alert olarak gönder
+  sendAlert(
+    '❌ 500 Sunucu Hatası',
+    `${req.method} ${req.path} → ${err.message}`
+  );
   res.status(500).json({ error: 'Sunucu hatası' });
+});
+
+// Yakalanmayan hatalar = kritik alert
+process.on('uncaughtException', (err) => {
+  console.error('💥 uncaughtException:', err);
+  sendAlert('💥 Kritik Hata: uncaughtException', err.message);
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.error('💥 unhandledRejection:', reason);
+  sendAlert('⚠️ Kritik Hata: unhandledRejection', String(reason));
 });
 
 // Server'ı başlat (app.listen yerine server.listen - Socket.IO için gerekli)
