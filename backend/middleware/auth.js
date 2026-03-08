@@ -1,7 +1,8 @@
 const jwt = require('jsonwebtoken');
+const pool = require('../config/database');
 
 // Token doğrulama middleware (header veya query string'den)
-const verifyToken = (req, res, next) => {
+const verifyToken = async (req, res, next) => {
   // Önce header'dan token al
   let token = req.headers['authorization']?.replace('Bearer ', '');
   
@@ -16,6 +17,17 @@ const verifyToken = (req, res, next) => {
 
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
+
+    // Kullanıcının DB'de gerçekten var olup olmadığını doğrula
+    // (stale/sahte token'ları yakalar — 87, 92 gibi olmayan ID'ler)
+    const result = await pool.query(
+      'SELECT id FROM users WHERE id = $1 AND is_active = TRUE',
+      [decoded.id]
+    );
+    if (result.rows.length === 0) {
+      return res.status(401).json({ error: 'Kullanıcı bulunamadı' });
+    }
+
     req.user = decoded;
     next();
   } catch (error) {
