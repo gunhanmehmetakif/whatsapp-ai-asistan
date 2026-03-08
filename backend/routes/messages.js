@@ -8,30 +8,11 @@ const { verifyWebhookKey } = require('../middleware/webhookAuth');
 const multer = require('multer');
 const { v4: uuidv4 } = require('uuid');
 const path = require('path');
-const fs = require('fs');
 const { sendPushToUser } = require('./push');
 const storageService = require('../services/storageService');
 
-// Multer yapılandırması
-const multerStorage = storageService.isR2Enabled
-  ? multer.memoryStorage()
-  : multer.diskStorage({
-      destination: function (req, file, cb) {
-        const userId = req.user.id;
-        const userDir = path.join(__dirname, '..', 'uploads', userId.toString());
-        if (!fs.existsSync(userDir)) {
-          fs.mkdirSync(userDir, { recursive: true });
-        }
-        cb(null, userDir);
-      },
-      filename: function (req, file, cb) {
-        const timestamp = Date.now();
-        const uuid = uuidv4().split('-')[0];
-        const ext = path.extname(file.originalname);
-        const filename = `${timestamp}_${uuid}${ext}`;
-        cb(null, filename);
-      }
-    });
+// Multer yapılandırması — Tamamen R2, disk kullanılmıyor
+const multerStorage = multer.memoryStorage();
 
 // Dosya filtresi (güvenlik - sadece tehlikeli dosyaları engelle)
 const fileFilter = (req, file, cb) => {
@@ -207,14 +188,6 @@ router.post('/incoming', verifyWebhookKey, [
     // Dosya işleme (base64 veya URL)
     if ((file_base64 || file_url) && (mesaj_formatı === 'image' || mesaj_formatı === 'file' || mesaj_formatı === 'video' || mesaj_formatı === 'audio' || mesaj_formatı === 'sticker')) {
       try {
-        let userDir;
-        if (!storageService.isR2Enabled) {
-          userDir = path.join(__dirname, '..', 'uploads', kullancı_id.toString());
-          if (!fs.existsSync(userDir)) {
-            fs.mkdirSync(userDir, { recursive: true });
-          }
-        }
-
         let fileBuffer;
         let fileName = file_name || 'file';
         let mimeType = file_type || 'application/octet-stream';
@@ -256,13 +229,8 @@ router.post('/incoming', verifyWebhookKey, [
           const diskFileName = `${timestamp}_${uuid}${ext}`;
           const storagePath = `uploads/${kullancı_id}/${diskFileName}`;
           
-          // Dosyayı kaydet (R2 veya disk)
-          if (storageService.isR2Enabled) {
-            await storageService.upload(storagePath, fileBuffer, mimeType);
-          } else {
-            const filePath = path.join(userDir, diskFileName);
-            fs.writeFileSync(filePath, fileBuffer);
-          }
+          // R2'ye yükle
+          await storageService.upload(storagePath, fileBuffer, mimeType);
           
           // File ID oluştur
           fileId = `${timestamp}_${uuid}`;
@@ -1335,16 +1303,12 @@ router.post('/upload', verifyToken, upload.single('file'), async (req, res) => {
     const timestamp = Date.now();
     const uuidShort = uuidv4().split('-')[0];
     const ext = path.extname(req.file.originalname);
-    const diskFileName = storageService.isR2Enabled
-      ? `${timestamp}_${uuidShort}${ext}`
-      : req.file.filename;
+    const diskFileName = `${timestamp}_${uuidShort}${ext}`;
     const fileId = `${timestamp}_${uuidShort}`;
     const storagePath = `uploads/${userId}/${diskFileName}`;
 
-    // R2'ye yükle (memory storage kullanılıyorsa)
-    if (storageService.isR2Enabled) {
-      await storageService.upload(storagePath, req.file.buffer, req.file.mimetype);
-    }
+    // R2'ye yükle
+    await storageService.upload(storagePath, req.file.buffer, req.file.mimetype);
 
     // 3. Files tablosuna kaydet
     const fileResult = await pool.query(
@@ -1384,13 +1348,7 @@ router.post('/upload', verifyToken, upload.single('file'), async (req, res) => {
     if (webhookUrl) {
       try {
         // Dosyayı base64'e çevir
-        let fileBuffer;
-        if (storageService.isR2Enabled) {
-          fileBuffer = req.file.buffer;
-        } else {
-          fileBuffer = fs.readFileSync(req.file.path);
-        }
-        const fileBase64 = fileBuffer.toString('base64');
+        const fileBase64 = req.file.buffer.toString('base64');
         
         const webhookResponse = await axios.post(webhookUrl, {
           kullancı_id: userId,
@@ -1466,12 +1424,6 @@ router.post('/upload', verifyToken, upload.single('file'), async (req, res) => {
 
   } catch (error) {
     console.error('File upload error:', error);
-    
-    // Hata durumunda dosyayı sil (sadece disk storage)
-    if (!storageService.isR2Enabled && req.file && req.file.path) {
-      fs.unlinkSync(req.file.path);
-    }
-    
     res.status(500).json({ error: 'Dosya yüklenemedi: ' + error.message });
   }
 });
@@ -1496,46 +1448,23 @@ router.get('/file/:file_id', verifyToken, async (req, res) => {
     
     const file = result.rows[0];
     const downloadFileName = file.original_name || file.file_name || `file_${file_id}`;
-    
-    if (storageService.isR2Enabled) {
-      // R2'den stream ile proxy
-      const storagePath = file.storage_path.replace(/\\/g, '/');
-      // Path traversal koruması — storage_path uploads/ ile başlamalı
-      if (!storagePath.startsWith('uploads/')) {
-        console.error('⚠️ [KVKK] R2 path traversal girişimi engellendi:', storagePath);
-        return res.status(403).json({ error: 'Erişim reddedildi' });
-      }
-      
-      const r2Object = await storageService.getObject(storagePath);
-      
-      res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(downloadFileName)}"`);
-      res.setHeader('Content-Type', file.file_type || 'application/octet-stream');
-      if (r2Object.ContentLength) {
-        res.setHeader('Content-Length', r2Object.ContentLength);
-      }
-      
-      r2Object.Body.pipe(res);
-    } else {
-      // Yerel diskten sun
-      const uploadsBase = path.resolve(path.join(__dirname, '..', 'uploads'));
-      const storagePath = file.storage_path.replace(/\\/g, '/');
-      const filePath = path.resolve(path.join(__dirname, '..', storagePath));
 
-      if (!filePath.startsWith(uploadsBase + path.sep) && !filePath.startsWith(uploadsBase + '/')) {
-        console.error('⚠️ [KVKK] Path traversal girişimi engellendi:', filePath);
-        return res.status(403).json({ error: 'Erişim reddedildi' });
-      }
-      
-      if (!fs.existsSync(filePath)) {
-        console.error('Dosya sistemde yok:', filePath);
-        return res.status(404).json({ error: 'Dosya sistemde bulunamadı' });
-      }
-      
-      res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(downloadFileName)}"`);
-      res.setHeader('Content-Type', file.file_type || 'application/octet-stream');
-      
-      res.sendFile(filePath);
+    // Path traversal koruması — storage_path uploads/ ile başlamalı
+    const storagePath = file.storage_path.replace(/\\/g, '/');
+    if (!storagePath.startsWith('uploads/')) {
+      console.error('⚠️ [KVKK] Path traversal girişimi engellendi:', storagePath);
+      return res.status(403).json({ error: 'Erişim reddedildi' });
     }
+
+    const r2Object = await storageService.getObject(storagePath);
+
+    res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(downloadFileName)}"`);
+    res.setHeader('Content-Type', file.file_type || 'application/octet-stream');
+    if (r2Object.ContentLength) {
+      res.setHeader('Content-Length', r2Object.ContentLength);
+    }
+
+    r2Object.Body.pipe(res);
     
   } catch (error) {
     // R2'de olmayan eski dosyalar (deploy öncesi disktekilerin kayıtları)
@@ -1889,16 +1818,10 @@ router.delete('/chat/:session_id', verifyToken, async (req, res) => {
         [personId]
       );
 
-      // Dosyaları R2 veya diskten sil
+      // Dosyaları R2'den sil
       for (const file of filesResult.rows) {
         try {
-          if (storageService.isR2Enabled) {
-            const key = file.storage_path.replace(/\\/g, '/');
-            await storageService.deleteObject(key);
-          } else {
-            const filePath = path.resolve(path.join(__dirname, '..', file.storage_path));
-            if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-          }
+          await storageService.deleteObject(file.storage_path.replace(/\\/g, '/'));
         } catch (e) {
           console.warn('Dosya silinemedi (devam ediliyor):', file.file_id, e.message);
         }
@@ -2004,13 +1927,7 @@ router.delete('/clear/:session_id', verifyToken, async (req, res) => {
 
       for (const file of filesResult.rows) {
         try {
-          if (storageService.isR2Enabled) {
-            const key = file.storage_path.replace(/\\/g, '/');
-            await storageService.deleteObject(key);
-          } else {
-            const filePath = path.resolve(path.join(__dirname, '..', file.storage_path));
-            if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-          }
+          await storageService.deleteObject(file.storage_path.replace(/\\/g, '/'));
         } catch (e) {
           console.warn('Dosya silinemedi (devam ediliyor):', file.file_id, e.message);
         }
