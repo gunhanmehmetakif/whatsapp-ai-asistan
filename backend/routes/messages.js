@@ -1471,6 +1471,10 @@ router.get('/file/:file_id', verifyToken, async (req, res) => {
     if (error.Code === 'NoSuchKey' || error.name === 'NoSuchKey') {
       return res.status(404).json({ error: 'Dosya bulunamadı (eski kayıt)' });
     }
+    // Tablo yok (user tabloları oluşturulmamış / geçersiz JWT)
+    if (error.code === '42P01') {
+      return res.status(404).json({ error: 'Dosya bulunamadı' });
+    }
     console.error('File download error:', error);
     res.status(500).json({ error: 'Dosya indirilemedi' });
   }
