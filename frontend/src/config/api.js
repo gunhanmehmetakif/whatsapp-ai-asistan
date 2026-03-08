@@ -183,22 +183,3 @@ api.interceptors.response.use(
 );
 
 export default api;
-      } catch (refreshError) {
-        processQueue(refreshError);
-        isRefreshing = false;
-
-        // Refresh token da geçersiz → oturumu temizle
-        tokenStorage.clear();
-
-        // AuthContext'in oturumu kapatmasını tetikle (custom event)
-        window.dispatchEvent(new CustomEvent('auth:session-expired'));
-
-        return Promise.reject(refreshError);
-      }
-    }
-
-    return Promise.reject(error);
-  }
-);
-
-export default api;
