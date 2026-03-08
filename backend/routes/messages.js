@@ -896,7 +896,7 @@ router.post('/send', verifyToken, [
 router.post('/new-chat', verifyToken, [
   body('phone_number')
     .notEmpty().withMessage('Telefon numarası gerekli')
-    .matches(/^\d{7,15}$/).withMessage('Geçerli bir telefon numarası girin (7-15 rakam, sadece rakam)'),
+    .matches(/^[1-9]\d{6,14}$/).withMessage('Geçersiz numara formatı (ülke kodu + yerel numara, 0 veya + olmadan)'),
   body('name').optional().isString().trim().isLength({ max: 100 }),
 ], async (req, res) => {
   const errors = validationResult(req);

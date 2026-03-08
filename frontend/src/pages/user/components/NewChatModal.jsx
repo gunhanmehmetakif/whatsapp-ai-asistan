@@ -1,50 +1,136 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { X, MessageSquarePlus, Phone, User, AlertCircle } from 'lucide-react';
+import { X, MessageSquarePlus, User, AlertCircle, ChevronDown } from 'lucide-react';
 import api from '../../../config/api';
 
+// En yaygın 30 ülke — ihtiyaç halinde genişletilebilir
+const COUNTRIES = [
+  { code: 'TR', name: 'Türkiye',              dial: '90',  flag: '🇹🇷', placeholder: '532 123 45 67' },
+  { code: 'DE', name: 'Almanya',              dial: '49',  flag: '🇩🇪', placeholder: '151 234 56789' },
+  { code: 'US', name: 'ABD',                  dial: '1',   flag: '🇺🇸', placeholder: '212 345 6789' },
+  { code: 'GB', name: 'İngiltere',            dial: '44',  flag: '🇬🇧', placeholder: '7911 123456' },
+  { code: 'FR', name: 'Fransa',               dial: '33',  flag: '🇫🇷', placeholder: '6 12 34 56 78' },
+  { code: 'IT', name: 'İtalya',               dial: '39',  flag: '🇮🇹', placeholder: '312 345 6789' },
+  { code: 'NL', name: 'Hollanda',             dial: '31',  flag: '🇳🇱', placeholder: '6 12345678' },
+  { code: 'BE', name: 'Belçika',              dial: '32',  flag: '🇧🇪', placeholder: '470 12 34 56' },
+  { code: 'AT', name: 'Avusturya',            dial: '43',  flag: '🇦🇹', placeholder: '664 123456' },
+  { code: 'CH', name: 'İsviçre',              dial: '41',  flag: '🇨🇭', placeholder: '78 123 45 67' },
+  { code: 'ES', name: 'İspanya',              dial: '34',  flag: '🇪🇸', placeholder: '612 345 678' },
+  { code: 'PT', name: 'Portekiz',             dial: '351', flag: '🇵🇹', placeholder: '912 345 678' },
+  { code: 'PL', name: 'Polonya',              dial: '48',  flag: '🇵🇱', placeholder: '512 345 678' },
+  { code: 'RU', name: 'Rusya',                dial: '7',   flag: '🇷🇺', placeholder: '912 345-67-89' },
+  { code: 'UA', name: 'Ukrayna',              dial: '380', flag: '🇺🇦', placeholder: '50 123 4567' },
+  { code: 'AZ', name: 'Azerbaycan',           dial: '994', flag: '🇦🇿', placeholder: '50 123 45 67' },
+  { code: 'SA', name: 'Suudi Arabistan',      dial: '966', flag: '🇸🇦', placeholder: '50 123 4567' },
+  { code: 'AE', name: 'Birleşik Arap Emir.', dial: '971', flag: '🇦🇪', placeholder: '50 123 4567' },
+  { code: 'KW', name: 'Kuveyt',               dial: '965', flag: '🇰🇼', placeholder: '5012 3456' },
+  { code: 'QA', name: 'Katar',                dial: '974', flag: '🇶🇦', placeholder: '5012 3456' },
+  { code: 'BH', name: 'Bahreyn',              dial: '973', flag: '🇧🇭', placeholder: '3612 3456' },
+  { code: 'OM', name: 'Umman',                dial: '968', flag: '🇴🇲', placeholder: '9212 3456' },
+  { code: 'IQ', name: 'Irak',                 dial: '964', flag: '🇮🇶', placeholder: '791 234 5678' },
+  { code: 'EG', name: 'Mısır',                dial: '20',  flag: '🇪🇬', placeholder: '10 1234 5678' },
+  { code: 'LB', name: 'Lübnan',               dial: '961', flag: '🇱🇧', placeholder: '71 123 456' },
+  { code: 'JO', name: 'Ürdün',                dial: '962', flag: '🇯🇴', placeholder: '7 9012 3456' },
+  { code: 'MA', name: 'Fas',                  dial: '212', flag: '🇲🇦', placeholder: '6 12 34 56 78' },
+  { code: 'SY', name: 'Suriye',               dial: '963', flag: '🇸🇾', placeholder: '944 567 890' },
+  { code: 'CA', name: 'Kanada',               dial: '1',   flag: '🇨🇦', placeholder: '416 123 4567' },
+  { code: 'AU', name: 'Avustralya',           dial: '61',  flag: '🇦🇺', placeholder: '412 345 678' },
+];
+
+const LS_KEY = 'newchat_last_country';
+
+const getInitialCountry = () => {
+  try {
+    const saved = localStorage.getItem(LS_KEY);
+    if (saved) {
+      const found = COUNTRIES.find(c => c.code === saved);
+      if (found) return found;
+    }
+  } catch {}
+  return COUNTRIES[0]; // TR
+};
+
 const NewChatModal = ({ show, onClose, onSuccess }) => {
+  const [selectedCountry, setSelectedCountry] = useState(getInitialCountry);
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [search, setSearch] = useState('');
   const [phoneNumber, setPhoneNumber] = useState('');
   const [name, setName] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const phoneInputRef = useRef(null);
+  const dropdownRef = useRef(null);
 
-  // Modal açılınca input'a odaklan ve form'u sıfırla
+  // Modal açılınca input'a odaklan, numara/hata sıfırla (ülke kalsın)
   useEffect(() => {
     if (show) {
       setPhoneNumber('');
       setName('');
       setError('');
+      setDropdownOpen(false);
+      setSearch('');
       setTimeout(() => phoneInputRef.current?.focus(), 100);
     }
   }, [show]);
 
+  // Dropdown dışına tıklanınca kapat
+  useEffect(() => {
+    if (!dropdownOpen) return;
+    const handler = (e) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target)) {
+        setDropdownOpen(false);
+        setSearch('');
+      }
+    };
+    document.addEventListener('mousedown', handler);
+    return () => document.removeEventListener('mousedown', handler);
+  }, [dropdownOpen]);
+
+  const handleCountrySelect = (country) => {
+    setSelectedCountry(country);
+    try { localStorage.setItem(LS_KEY, country.code); } catch {}
+    setDropdownOpen(false);
+    setSearch('');
+    setError('');
+    setTimeout(() => phoneInputRef.current?.focus(), 50);
+  };
+
   const handlePhoneChange = (e) => {
-    // Sadece rakam kabul et
-    const val = e.target.value.replace(/\D/g, '');
+    // Sadece rakam, başındaki 0'ları otomatik sil
+    let val = e.target.value.replace(/\D/g, '');
+    if (val.startsWith('0')) val = val.replace(/^0+/, '');
     setPhoneNumber(val);
     if (error) setError('');
   };
 
+  const filteredCountries = search
+    ? COUNTRIES.filter(c =>
+        c.name.toLowerCase().includes(search.toLowerCase()) ||
+        c.dial.includes(search.replace('+', ''))
+      )
+    : COUNTRIES;
+
   const handleSubmit = async (e) => {
     e.preventDefault();
-    const trimmedPhone = phoneNumber.trim();
+    const local = phoneNumber.trim();
 
-    if (!trimmedPhone) {
+    if (!local) {
       setError('Telefon numarası gerekli');
       return;
     }
-    if (trimmedPhone.length < 7 || trimmedPhone.length > 15) {
-      setError('Telefon numarası 7-15 rakam arasında olmalı');
+    if (local.length < 5 || local.length > 13) {
+      setError('Numara çok kısa veya çok uzun');
       return;
     }
+
+    // E.164 birleştir: ülke kodu + yerel numara
+    const fullNumber = selectedCountry.dial + local;
 
     setLoading(true);
     setError('');
 
     try {
       const response = await api.post('/messages/new-chat', {
-        phone_number: trimmedPhone,
+        phone_number: fullNumber,
         name: name.trim() || undefined,
       });
 
@@ -62,7 +148,10 @@ const NewChatModal = ({ show, onClose, onSuccess }) => {
   };
 
   const handleKeyDown = (e) => {
-    if (e.key === 'Escape') onClose();
+    if (e.key === 'Escape') {
+      if (dropdownOpen) { setDropdownOpen(false); setSearch(''); }
+      else onClose();
+    }
   };
 
   if (!show) return null;
@@ -73,13 +162,11 @@ const NewChatModal = ({ show, onClose, onSuccess }) => {
       onKeyDown={handleKeyDown}
     >
       {/* Backdrop */}
-      <div
-        className="absolute inset-0 bg-black/50 backdrop-blur-sm"
-        onClick={onClose}
-      />
+      <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} />
 
       {/* Modal */}
       <div className="relative w-full max-w-sm bg-white dark:bg-d-panel rounded-2xl shadow-2xl border border-gray-200 dark:border-d-border overflow-hidden">
+
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100 dark:border-d-border bg-gray-50 dark:bg-d-header">
           <div className="flex items-center gap-3">
@@ -91,39 +178,85 @@ const NewChatModal = ({ show, onClose, onSuccess }) => {
               <p className="text-xs text-gray-500 dark:text-d-muted">Telefon numarası ile kişi ekle</p>
             </div>
           </div>
-          <button
-            onClick={onClose}
-            className="p-1.5 rounded-lg hover:bg-gray-200 dark:hover:bg-white/10 transition-colors"
-          >
+          <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-gray-200 dark:hover:bg-white/10 transition-colors">
             <X className="w-4 h-4 text-gray-500 dark:text-d-muted" />
           </button>
         </div>
 
         {/* Form */}
         <form onSubmit={handleSubmit} className="p-5 space-y-4">
+
           {/* Telefon numarası */}
           <div>
             <label className="block text-sm font-medium text-gray-700 dark:text-d-text mb-1.5">
               Telefon Numarası <span className="text-red-500">*</span>
             </label>
-            <div className="relative flex items-center">
-              <span className="absolute left-3 flex items-center gap-1 text-gray-500 dark:text-d-muted pointer-events-none select-none">
-                <Phone className="w-4 h-4" />
-                <span className="text-sm font-medium">+</span>
-              </span>
+            <div className="flex gap-2">
+              {/* Ülke seçici */}
+              <div className="relative" ref={dropdownRef}>
+                <button
+                  type="button"
+                  onClick={() => { setDropdownOpen(o => !o); setSearch(''); }}
+                  className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl border border-gray-300 dark:border-d-border bg-gray-50 dark:bg-d-search text-gray-900 dark:text-d-text hover:bg-gray-100 dark:hover:bg-white/10 transition-all text-sm whitespace-nowrap"
+                >
+                  <span className="text-base">{selectedCountry.flag}</span>
+                  <span className="font-mono text-xs text-gray-600 dark:text-d-muted">+{selectedCountry.dial}</span>
+                  <ChevronDown className={`w-3.5 h-3.5 text-gray-400 transition-transform ${dropdownOpen ? 'rotate-180' : ''}`} />
+                </button>
+
+                {/* Dropdown */}
+                {dropdownOpen && (
+                  <div className="absolute left-0 top-full mt-1 w-64 bg-white dark:bg-d-panel border border-gray-200 dark:border-d-border rounded-xl shadow-xl z-50 overflow-hidden">
+                    {/* Arama */}
+                    <div className="p-2 border-b border-gray-100 dark:border-d-border">
+                      <input
+                        type="text"
+                        autoFocus
+                        placeholder="Ülke ara..."
+                        value={search}
+                        onChange={e => setSearch(e.target.value)}
+                        className="w-full px-3 py-1.5 text-sm rounded-lg border border-gray-200 dark:border-d-border bg-gray-50 dark:bg-d-search text-gray-900 dark:text-d-text focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                      />
+                    </div>
+                    {/* Liste */}
+                    <ul className="max-h-52 overflow-y-auto">
+                      {filteredCountries.length === 0 && (
+                        <li className="px-4 py-3 text-sm text-gray-400 dark:text-d-muted">Ülke bulunamadı</li>
+                      )}
+                      {filteredCountries.map(c => (
+                        <li key={c.code}>
+                          <button
+                            type="button"
+                            onClick={() => handleCountrySelect(c)}
+                            className={`w-full flex items-center gap-3 px-4 py-2.5 text-sm hover:bg-gray-50 dark:hover:bg-white/5 transition-colors text-left ${
+                              selectedCountry.code === c.code ? 'bg-emerald-50 dark:bg-emerald-900/20 text-emerald-700 dark:text-emerald-400' : 'text-gray-800 dark:text-d-text'
+                            }`}
+                          >
+                            <span className="text-base">{c.flag}</span>
+                            <span className="flex-1 truncate">{c.name}</span>
+                            <span className="font-mono text-xs text-gray-400 dark:text-d-muted">+{c.dial}</span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+
+              {/* Numara input */}
               <input
                 ref={phoneInputRef}
                 type="text"
                 inputMode="numeric"
-                placeholder="905321234567"
+                placeholder={selectedCountry.placeholder}
                 value={phoneNumber}
                 onChange={handlePhoneChange}
-                maxLength={15}
-                className="w-full pl-12 pr-4 py-2.5 rounded-xl border border-gray-300 dark:border-d-border bg-gray-50 dark:bg-d-search text-gray-900 dark:text-d-text placeholder:text-gray-400 dark:placeholder:text-d-muted focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 transition-all text-sm"
+                maxLength={13}
+                className="flex-1 min-w-0 px-4 py-2.5 rounded-xl border border-gray-300 dark:border-d-border bg-gray-50 dark:bg-d-search text-gray-900 dark:text-d-text placeholder:text-gray-400 dark:placeholder:text-d-muted focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 transition-all text-sm"
               />
             </div>
-            <p className="text-xs text-gray-500 dark:text-d-muted mt-1">
-              Ülke kodu dahil sadece rakam girin. Örn: 905321234567
+            <p className="text-xs text-gray-500 dark:text-d-muted mt-1.5">
+              Ülke kodunu seç, ardından yerel numarayı gir (başına 0 ekleme)
             </p>
           </div>
 
