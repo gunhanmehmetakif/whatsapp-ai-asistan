@@ -133,6 +133,10 @@ api.interceptors.response.use(
       if (!refreshToken) {
         isRefreshing = false;
         processQueue(error);
+        // Refresh token yok → oturum ölü, login'e yönlendir
+        tokenStorage.clear();
+        cancelProactiveRefresh();
+        window.dispatchEvent(new CustomEvent('auth:session-expired'));
         return Promise.reject(error);
       }
 

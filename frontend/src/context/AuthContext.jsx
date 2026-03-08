@@ -40,13 +40,10 @@ export const AuthProvider = ({ children }) => {
           // Proaktif token yenilemeyi başlat
           scheduleProactiveRefresh(token);
         } catch (err) {
-          // 401 alırsa interceptor otomatik refresh deneyecek
-          // Refresh da başarısızsa session-expired event'i tetiklenir
-          if (err.response && (err.response.status === 401 || err.response.status === 403)) {
-            // interceptor zaten temizlemiş olabilir, bir kez daha kontrol
-            if (!tokenStorage.get()) {
-              clearSession();
-            }
+          // 401/403: interceptor refresh denedi, başarısızsa buraya düşer
+          // Her iki durumda da token geçersiz → oturumu temizle
+          if (err.response?.status === 401 || err.response?.status === 403) {
+            clearSession();
           }
         } finally {
           setLoading(false);
