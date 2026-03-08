@@ -1538,6 +1538,10 @@ router.get('/file/:file_id', verifyToken, async (req, res) => {
     }
     
   } catch (error) {
+    // R2'de olmayan eski dosyalar (deploy öncesi disktekilerin kayıtları)
+    if (error.Code === 'NoSuchKey' || error.name === 'NoSuchKey') {
+      return res.status(404).json({ error: 'Dosya bulunamadı (eski kayıt)' });
+    }
     console.error('File download error:', error);
     res.status(500).json({ error: 'Dosya indirilemedi' });
   }
@@ -1861,20 +1865,64 @@ router.post('/block/:session_id', verifyToken, async (req, res) => {
 
 /**
  * DELETE /api/messages/chat/:session_id
- * Sohbeti tamamen sil (mesajlar + kişi kaydı)
+ * Sohbeti tamamen sil (mesajlar + dosyalar + kişi kaydı)
  */
 router.delete('/chat/:session_id', verifyToken, async (req, res) => {
   const userId = req.user.id;
   const { session_id } = req.params;
 
   try {
-    // Önce mesajları sil
-    const deletedMessages = await pool.query(
-      `DELETE FROM "${userId}_chat" WHERE person_id = (SELECT id FROM "${userId}_people" WHERE session_id = $1) RETURNING *`,
+    // Kişi ID'sini al
+    const personRecord = await pool.query(
+      `SELECT id FROM "${userId}_people" WHERE session_id = $1`,
       [session_id]
     );
+    const personId = personRecord.rows[0]?.id;
 
-    // Sonra kişi kaydını sil
+    // Bu kişiye ait dosyaları bul
+    if (personId) {
+      const filesResult = await pool.query(
+        `SELECT f.file_id, f.storage_path
+         FROM "${userId}_files" f
+         JOIN "${userId}_chat" c ON c.file_id = f.file_id
+         WHERE c.person_id = $1`,
+        [personId]
+      );
+
+      // Dosyaları R2 veya diskten sil
+      for (const file of filesResult.rows) {
+        try {
+          if (storageService.isR2Enabled) {
+            const key = file.storage_path.replace(/\\/g, '/');
+            await storageService.deleteObject(key);
+          } else {
+            const filePath = path.resolve(path.join(__dirname, '..', file.storage_path));
+            if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+          }
+        } catch (e) {
+          console.warn('Dosya silinemedi (devam ediliyor):', file.file_id, e.message);
+        }
+      }
+
+      // Files tablosundan sil
+      await pool.query(
+        `DELETE FROM "${userId}_files"
+         WHERE file_id IN (
+           SELECT f.file_id FROM "${userId}_files" f
+           JOIN "${userId}_chat" c ON c.file_id = f.file_id
+           WHERE c.person_id = $1
+         )`,
+        [personId]
+      );
+    }
+
+    // Mesajları sil
+    const deletedMessages = await pool.query(
+      `DELETE FROM "${userId}_chat" WHERE person_id = $1 RETURNING id`,
+      [personId || -1]
+    );
+
+    // Kişi kaydını sil
     const deletedPerson = await pool.query(
       `DELETE FROM "${userId}_people" WHERE session_id = $1 RETURNING *`,
       [session_id]
@@ -1930,24 +1978,65 @@ router.post('/update-person/:session_id', verifyToken, async (req, res) => {
 
 /**
  * DELETE /api/messages/clear/:session_id
- * Sohbetteki tüm mesajları sil (kişi kaydı kalır)
+ * Sohbetteki tüm mesajları sil (kişi kaydı kalır, dosyalar temizlenir)
  */
 router.delete('/clear/:session_id', verifyToken, async (req, res) => {
   const userId = req.user.id;
   const { session_id } = req.params;
 
   try {
-    // Sadece mesajları sil
-    const deletedMessages = await pool.query(
-      `DELETE FROM "${userId}_chat" WHERE person_id = (SELECT id FROM "${userId}_people" WHERE session_id = $1) RETURNING *`,
+    // Kişi ID'sini al
+    const personRecord = await pool.query(
+      `SELECT id FROM "${userId}_people" WHERE session_id = $1`,
       [session_id]
+    );
+    const personId = personRecord.rows[0]?.id;
+
+    // Bu kişiye ait dosyaları bul ve fiziksel olarak sil
+    if (personId) {
+      const filesResult = await pool.query(
+        `SELECT f.file_id, f.storage_path
+         FROM "${userId}_files" f
+         JOIN "${userId}_chat" c ON c.file_id = f.file_id
+         WHERE c.person_id = $1`,
+        [personId]
+      );
+
+      for (const file of filesResult.rows) {
+        try {
+          if (storageService.isR2Enabled) {
+            const key = file.storage_path.replace(/\\/g, '/');
+            await storageService.deleteObject(key);
+          } else {
+            const filePath = path.resolve(path.join(__dirname, '..', file.storage_path));
+            if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+          }
+        } catch (e) {
+          console.warn('Dosya silinemedi (devam ediliyor):', file.file_id, e.message);
+        }
+      }
+
+      // Files tablosundan sil
+      await pool.query(
+        `DELETE FROM "${userId}_files"
+         WHERE file_id IN (
+           SELECT f.file_id FROM "${userId}_files" f
+           JOIN "${userId}_chat" c ON c.file_id = f.file_id
+           WHERE c.person_id = $1
+         )`,
+        [personId]
+      );
+    }
+
+    // Mesajları sil
+    const deletedMessages = await pool.query(
+      `DELETE FROM "${userId}_chat" WHERE person_id = $1 RETURNING id`,
+      [personId || -1]
     );
 
     // Kişi kaydını güncelle (son mesaj bilgilerini temizle)
     await pool.query(
-      `UPDATE "${userId}_people" 
-       SET last_message_at = NULL 
-       WHERE session_id = $1`,
+      `UPDATE "${userId}_people" SET last_message_at = NULL WHERE session_id = $1`,
       [session_id]
     );
 
