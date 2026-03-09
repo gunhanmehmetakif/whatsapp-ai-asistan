@@ -55,14 +55,10 @@ const TemplateModal = ({ show, onClose, onSend, sessionName }) => {
     try {
       console.log('[TemplateModal] GET /messages/templates isteği atılıyor...');
       const res = await api.get('/messages/templates');
-      console.log('[TemplateModal] API cevabı tam:', res.data);
-      console.log('[TemplateModal] res.data.templates:', res.data.templates);
-      console.log('[TemplateModal] res.data.templates uzunluğu:', res.data.templates?.length);
+      console.log('[TemplateModal] Template listesi yüklendi, sayı:', res.data.templates?.length);
       setTemplates(res.data.templates || []);
     } catch (err) {
-      console.error('[TemplateModal] HATA:', err);
-      console.error('[TemplateModal] HTTP status:', err.response?.status);
-      console.error('[TemplateModal] Sunucu cevabı:', err.response?.data);
+      console.error('[TemplateModal] HATA:', err.message);
       setError(err.response?.data?.error || 'Template listesi alınamadı');
     } finally {
       setLoading(false);

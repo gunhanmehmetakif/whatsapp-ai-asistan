@@ -70,7 +70,6 @@ const verifyWebhookKey = (req, res, next) => {
   if (apiKey !== expectedKey) {
     console.warn('⚠️ Geçersiz webhook API key:', {
       ip: req.ip,
-      receivedKey: apiKey.substring(0, 10) + '...',
       path: req.path
     });
     return res.status(403).json({ 

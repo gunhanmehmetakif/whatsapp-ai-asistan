@@ -81,7 +81,7 @@ router.get('/', verifyToken, async (req, res) => {
     });
 
   } catch (error) {
-    console.error('Get preferences error:', error);
+    console.error('Get preferences error:', error.message);
     res.status(500).json({
       success: false,
       error: 'Ayarlar getirilirken hata oluştu'
@@ -237,7 +237,7 @@ router.put('/', verifyToken, async (req, res) => {
     });
 
   } catch (error) {
-    console.error('Update preferences error:', error);
+    console.error('Update preferences error:', error.message);
     res.status(500).json({
       success: false,
       error: 'Ayarlar güncellenirken hata oluştu'
@@ -281,7 +281,7 @@ router.post('/reset', verifyToken, async (req, res) => {
     });
 
   } catch (error) {
-    console.error('Reset preferences error:', error);
+    console.error('Reset preferences error:', error.message);
     res.status(500).json({
       success: false,
       error: 'Ayarlar sıfırlanırken hata oluştu'

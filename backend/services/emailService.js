@@ -28,7 +28,7 @@ async function getEmailTemplate(templateKey, variables) {
 
     return { subject, html: html_content };
   } catch (error) {
-    console.error('Get email template error:', error);
+    console.error('Get email template error:', error.message);
     throw error;
   }
 }
@@ -49,7 +49,7 @@ async function sendEmail(to, subject, html) {
       timeout: 10000 // 10 saniye timeout
     });
 
-    console.log(`Email sent to ${to}: ${subject}`);
+    console.log('Email gönderildi:', subject);
     return response.data;
   } catch (error) {
     console.error('Send email error:', error.message);
@@ -70,7 +70,7 @@ async function sendPasswordResetEmail(userEmail, fullName, userNumber, temporary
 
     await sendEmail(userEmail, subject, html);
   } catch (error) {
-    console.error('Send password reset email error:', error);
+    console.error('Send password reset email error:', error.message);
     throw error;
   }
 }
@@ -88,7 +88,7 @@ async function sendNewUserEmail(userEmail, fullName, userNumber, temporaryPasswo
 
     await sendEmail(userEmail, subject, html);
   } catch (error) {
-    console.error('Send new user email error:', error);
+    console.error('Send new user email error:', error.message);
     throw error;
   }
 }

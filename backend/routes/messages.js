@@ -10,6 +10,7 @@ const { v4: uuidv4 } = require('uuid');
 const path = require('path');
 const { sendPushToUser } = require('./push');
 const storageService = require('../services/storageService');
+const { getUserDEK, encryptText, decryptText, encryptJSON, decryptJSON, encryptFile, decryptFile } = require('../utils/encryption');
 
 // Multer yapılandırması — Tamamen R2, disk kullanılmıyor
 const multerStorage = multer.memoryStorage();
@@ -117,7 +118,7 @@ router.post('/incoming', verifyWebhookKey, [
 
     // Engelleme kontrolü - eğer kişi engellenmiş ise mesaj kabul etme
     if (peopleCheck.rows.length > 0 && peopleCheck.rows[0].is_blocked === true) {
-      const logId = session_id || lid;
+      const logId = session_id ? session_id.replace(/.(?=.{4})/g, '*') : (lid || 'unknown');
       console.log(`🚫 Engellenmiş kişiden mesaj engellendi: ${logId}`);
       return res.status(403).json({ error: 'Bu kişi engellenmiş, mesaj kabul edilmedi.' });
     }
@@ -150,7 +151,7 @@ router.post('/incoming', verifyWebhookKey, [
           [lid]
         );
         personId = newPerson.rows[0].id;
-        console.log(`👤 evolution_qr: @lid kaydı oluşturuldu → people.id=${personId}, lid=${lid}`);
+        console.log(`👤 evolution_qr: @lid kaydı oluşturuldu → people.id=${personId}`);
       }
     } else {
       personId = peopleCheck.rows[0].id;
@@ -200,7 +201,7 @@ router.post('/incoming', verifyWebhookKey, [
         } 
         // URL'den indir
         else if (file_url) {
-          console.log('🔄 URL\'den indiriliyor...', file_url);
+          console.log('🔄 URL\'den indiriliyor...');
           const response = await axios.get(file_url, { 
             responseType: 'arraybuffer',
             timeout: 30000 
@@ -229,13 +230,16 @@ router.post('/incoming', verifyWebhookKey, [
           const diskFileName = `${timestamp}_${uuid}${ext}`;
           const storagePath = `uploads/${kullancı_id}/${diskFileName}`;
           
-          // R2'ye yükle
-          await storageService.upload(storagePath, fileBuffer, mimeType);
+          // KVKK: Dosyayı şifrele → R2'ye yükle
+          const encryptedBuffer = encryptFile(fileBuffer, dek);
+          await storageService.upload(storagePath, encryptedBuffer, mimeType);
           
           // File ID oluştur
           fileId = `${timestamp}_${uuid}`;
 
           // Files tablosuna kaydet (message_id sonra güncellenecek)
+          // KVKK: Dosya adını şifrele
+          const encOriginalName = encryptText(fileName, dek);
           const fileResult = await pool.query(
             `INSERT INTO "${kullancı_id}_files" 
              (file_id, file_name, original_name, file_size, file_type, file_ext, storage_path) 
@@ -244,7 +248,7 @@ router.post('/incoming', verifyWebhookKey, [
             [
               fileId,
               diskFileName,
-              fileName,
+              encOriginalName,
               fileBuffer.length,
               mimeType,
               ext.substring(1),
@@ -264,6 +268,9 @@ router.post('/incoming', verifyWebhookKey, [
     // Mesajı chat tablosuna kaydet (in = gelen)
     // ON CONFLICT: aynı whatsapp_message_id tekrar gelirse sessizce geç
 
+    // KVKK: Şifreleme anahtarını al
+    const dek = await getUserDEK(pool, kullancı_id);
+
     // Reply: context_id ile yanıtlanan mesajı bul
     let repliedToId = null;
     let repliedToSnapshot = null;
@@ -277,7 +284,7 @@ router.post('/incoming', verifyWebhookKey, [
         repliedToId = orig.id;
         repliedToSnapshot = {
           direction: orig.direction,
-          mesaj: orig.mesaj,
+          mesaj: decryptText(orig.mesaj, dek),
           mesaj_turu: orig.mesaj_turu,
           file_id: orig.file_id || null,
         };
@@ -301,15 +308,20 @@ router.post('/incoming', verifyWebhookKey, [
       }
     }
     const msgMetadata = mesaj_formatı === 'location'
-      ? JSON.stringify({ latitude: parseFloat(latitude), longitude: parseFloat(longitude), location_name: resolvedLocationName })
-      : '{}';
+      ? { latitude: parseFloat(latitude), longitude: parseFloat(longitude), location_name: resolvedLocationName }
+      : null;
+
+    // KVKK: Hassas verileri şifrele
+    const encMesaj = encryptText(mesaj_içeriği || null, dek);
+    const encMetadata = msgMetadata ? encryptJSON(msgMetadata, dek) : '{}';
+    const encSnapshot = repliedToSnapshot ? encryptJSON(repliedToSnapshot, dek) : null;
 
     const chatResult = await pool.query(
       `INSERT INTO "${kullancı_id}_chat" (person_id, direction, mesaj_turu, mesaj, file_id, mesaj_durumu, whatsapp_message_id, replied_to_id, replied_to_snapshot, metadata, zaman)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW())
        ON CONFLICT (whatsapp_message_id) DO NOTHING
        RETURNING *`,
-      [personId, 'in', mesaj_formatı, mesaj_içeriği || null, fileId, 'delivered', mesaj_id || null, repliedToId, repliedToSnapshot ? JSON.stringify(repliedToSnapshot) : null, msgMetadata]
+      [personId, 'in', mesaj_formatı, encMesaj, fileId, 'delivered', mesaj_id || null, repliedToId, encSnapshot, encMetadata]
     );
 
     // Mesaj zaten varsa (duplicate) erken dön
@@ -334,19 +346,19 @@ router.post('/incoming', verifyWebhookKey, [
       session_id: session_id,
       direction: newMessage.direction,
       mesaj_turu: newMessage.mesaj_turu,
-      mesaj: newMessage.mesaj,
+      mesaj: mesaj_içeriği || null,
       file_id: newMessage.file_id,
       mesaj_durumu: newMessage.mesaj_durumu,
       zaman: newMessage.zaman,
       replied_to_id: newMessage.replied_to_id,
-      replied_to_snapshot: newMessage.replied_to_snapshot,
-      metadata: newMessage.metadata || {},
+      replied_to_snapshot: repliedToSnapshot,
+      metadata: msgMetadata || {},
     };
 
-    // File bilgilerini mesajın içine flat ekle
+    // File bilgilerini mesajın içine flat ekle (original_name çözülmüş gönder)
     if (fileInfo) {
       socketMessage.file_name = fileInfo.file_name;
-      socketMessage.original_name = fileInfo.original_name;
+      socketMessage.original_name = decryptText(fileInfo.original_name, dek);
       socketMessage.file_size = fileInfo.file_size;
       socketMessage.file_type = fileInfo.file_type;
       socketMessage.file_ext = fileInfo.file_ext;
@@ -360,14 +372,14 @@ router.post('/incoming', verifyWebhookKey, [
     const room = io.sockets.adapter.rooms.get(`user_${kullancı_id}`);
     const isOnline = room && room.size > 0;
     if (!isOnline) {
-      // Kişi adını bul
+      // Kişi adını bul → KVKK: şifreli name'i çöz
       let senderName = session_id || lid || 'Yeni mesaj';
       try {
         const nameRes = await pool.query(
           `SELECT name FROM "${kullancı_id}_people" WHERE id = $1`,
           [personId]
         );
-        if (nameRes.rows[0]?.name) senderName = nameRes.rows[0].name;
+        if (nameRes.rows[0]?.name) senderName = decryptText(nameRes.rows[0].name, dek);
       } catch (_) {}
 
       const pushBody =
@@ -397,7 +409,7 @@ router.post('/incoming', verifyWebhookKey, [
     });
 
   } catch (error) {
-    console.error('Incoming message error:', error);
+    console.error('Incoming message error:', error.message);
     res.status(500).json({ error: 'Mesaj kaydedilemedi: ' + error.message });
   }
 });
@@ -437,46 +449,46 @@ router.post('/reaction', verifyWebhookKey, [
     }
 
     const msg = msgCheck.rows[0];
-    let updatedReactions;
+    const dek = await getUserDEK(pool, kullancı_id);
 
+    // Mevcut reactions'ı çöz
+    let currentReactions = decryptJSON(msg.reactions, dek) || {};
+
+    // Reaction ekle/kaldır
     if (!emoji || emoji.trim() === '') {
-      // Emoji boş → reaction kaldırıldı, key'i sil
-      const result = await pool.query(
-        `UPDATE "${kullancı_id}_chat" 
-         SET reactions = reactions - $1 
-         WHERE whatsapp_message_id = $2 
-         RETURNING id, reactions`,
-        [from, whatsapp_message_id]
-      );
-      updatedReactions = result.rows[0].reactions;
+      delete currentReactions[from];
     } else {
-      // Emoji var → ekle veya güncelle
-      const result = await pool.query(
-        `UPDATE "${kullancı_id}_chat" 
-         SET reactions = reactions || $1::jsonb 
-         WHERE whatsapp_message_id = $2 
-         RETURNING id, reactions`,
-        [JSON.stringify({ [from]: emoji }), whatsapp_message_id]
-      );
-      updatedReactions = result.rows[0].reactions;
+      currentReactions[from] = emoji;
     }
+
+    // Şifrele ve kaydet
+    const encReactions = Object.keys(currentReactions).length > 0
+      ? encryptJSON(currentReactions, dek)
+      : '{}';
+
+    await pool.query(
+      `UPDATE "${kullancı_id}_chat" 
+       SET reactions = $1::jsonb 
+       WHERE whatsapp_message_id = $2`,
+      [encReactions, whatsapp_message_id]
+    );
 
     // Socket.IO ile kullanıcıya real-time bildirim gönder
     const io = req.app.get('io');
     io.to(`user_${kullancı_id}`).emit('reaction_update', {
       message_id: msg.id,
       session_id: msg.session_id,
-      reactions: updatedReactions
+      reactions: currentReactions
     });
 
     res.status(200).json({
       success: true,
       message: emoji ? 'Reaction kaydedildi' : 'Reaction kaldırıldı',
-      data: { message_id: msg.id, reactions: updatedReactions }
+      data: { message_id: msg.id, reactions: currentReactions }
     });
 
   } catch (error) {
-    console.error('Reaction error:', error);
+    console.error('Reaction error:', error.message);
     res.status(500).json({ error: 'Reaction kaydedilemedi: ' + error.message });
   }
 });
@@ -511,7 +523,7 @@ router.get('/templates', verifyToken, async (req, res) => {
     }
 
     // Webhook'a template listesi isteği at
-    console.log('[TEMPLATE] Webhook isteği atılıyor:', webhook, '| userId:', userId);
+    console.log('[TEMPLATE] Webhook isteği atılıyor | userId:', userId);
     const webhookResponse = await axios.post(webhook, {
       kullancı_id: userId,
       mesaj_formatı: 'template_bilgi'
@@ -522,9 +534,7 @@ router.get('/templates', verifyToken, async (req, res) => {
 
     // Gelen veri: { value: [...templates], Count: N }
     const data = webhookResponse.data;
-    console.log('[TEMPLATE] Webhook cevabı (ham):', JSON.stringify(data).substring(0, 500));
-    console.log('[TEMPLATE] data.value uzunluğu:', Array.isArray(data.value) ? data.value.length : 'dizi değil');
-    console.log('[TEMPLATE] data keys:', Object.keys(data || {}));
+    console.log('[TEMPLATE] Dönen template sayısı:', Array.isArray(data.value) ? data.value.length : (Array.isArray(data) ? data.length : 'bilinmiyor'));
 
     // Webhook bazen dizi, bazen {value:[...], Count:N} formatında dönebilir
     let templates = [];
@@ -543,7 +553,7 @@ router.get('/templates', verifyToken, async (req, res) => {
 
   } catch (error) {
     const n8nBody = error.response?.data;
-    console.error('Templates fetch error:', error.message, '| n8n response:', JSON.stringify(n8nBody).substring(0, 300));
+    console.error('Templates fetch error:', error.message);
     res.status(500).json({ error: 'Template listesi alınamadı: ' + error.message });
   }
 });
@@ -594,12 +604,17 @@ router.post('/send-template', verifyToken, [
     }
 
     const personId = peopleResult.rows.length > 0 ? peopleResult.rows[0].id : null;
+    // KVKK: Şifreleme anahtarını al
+    const dek = await getUserDEK(pool, userId);
+    const templateText = rendered_text || `[Template: ${template_name}]`;
+    const encMesaj = encryptText(templateText, dek);
+
     // Mesajı DB'ye kaydet
     const chatResult = await pool.query(
       `INSERT INTO "${userId}_chat" (person_id, direction, mesaj_turu, mesaj, mesaj_durumu, zaman)
        VALUES ($1, 'out', 'template', $2, NULL, NOW())
        RETURNING *`,
-      [personId, rendered_text || `[Template: ${template_name}]`]
+      [personId, encMesaj]
     );
     const newMessage = chatResult.rows[0];
 
@@ -636,10 +651,10 @@ router.post('/send-template', verifyToken, [
         if (webhookResponse.data) {
           if (webhookResponse.data.message_id) {
             whatsappMessageId = webhookResponse.data.message_id;
-            console.log('📱 [Template] WhatsApp Message ID alındı (n8n format):', whatsappMessageId);
+            console.log('📱 [Template] WhatsApp Message ID alındı (n8n format)');
           } else if (webhookResponse.data.messages && webhookResponse.data.messages[0]) {
             whatsappMessageId = webhookResponse.data.messages[0].id;
-            console.log('📱 [Template] WhatsApp Message ID alındı (WhatsApp format):', whatsappMessageId);
+            console.log('📱 [Template] WhatsApp Message ID alındı (WhatsApp format)');
           }
         }
 
@@ -672,7 +687,7 @@ router.post('/send-template', verifyToken, [
       session_id: session_id,
       direction: newMessage.direction,
       mesaj_turu: newMessage.mesaj_turu,
-      mesaj: newMessage.mesaj,
+      mesaj: templateText,
       mesaj_durumu: newMessage.mesaj_durumu,
       zaman: newMessage.zaman
     });
@@ -680,12 +695,12 @@ router.post('/send-template', verifyToken, [
     res.status(201).json({
       success: true,
       message: 'Template mesajı gönderildi',
-      data: newMessage,
+      data: { ...newMessage, mesaj: templateText },
       webhook: { configured: !!webhook, success: webhookSuccess, error: webhookError }
     });
 
   } catch (error) {
-    console.error('Send template error:', error);
+    console.error('Send template error:', error.message);
     res.status(500).json({ error: 'Template gönderilemedi: ' + error.message });
   }
 });
@@ -720,6 +735,9 @@ router.post('/send', verifyToken, [
     }
     const webhookUrl = userResult.rows[0].webhook;
     const connectionType = userResult.rows[0].connection_type;
+
+    // KVKK: Şifreleme anahtarını al
+    const dek = await getUserDEK(pool, userId);
 
     // Kişi bilgilerini al
     const peopleResult = await pool.query(
@@ -769,18 +787,22 @@ router.post('/send', verifyToken, [
         repliedToId = orig.id;
         repliedToSnapshot = {
           direction: orig.direction,
-          mesaj: orig.mesaj,
+          mesaj: decryptText(orig.mesaj, dek),
           mesaj_turu: orig.mesaj_turu,
           file_id: orig.file_id || null,
         };
       }
     }
 
+    // KVKK: Hassas verileri şifrele
+    const encMesaj = encryptText(mesaj_içeriği, dek);
+    const encSnapshot = repliedToSnapshot ? encryptJSON(repliedToSnapshot, dek) : null;
+
     const chatResult = await pool.query(
       `INSERT INTO "${userId}_chat" (person_id, direction, mesaj_turu, mesaj, mesaj_durumu, replied_to_id, replied_to_snapshot, zaman)
        VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
        RETURNING *`,
-      [personId, 'out', mesaj_formatı, mesaj_içeriği, null, repliedToId, repliedToSnapshot ? JSON.stringify(repliedToSnapshot) : null]
+      [personId, 'out', mesaj_formatı, encMesaj, null, repliedToId, encSnapshot]
     );
 
     const newMessage = chatResult.rows[0];
@@ -818,10 +840,10 @@ router.post('/send', verifyToken, [
         if (webhookResponse.data) {
           if (webhookResponse.data.message_id) {
             whatsappMessageId = webhookResponse.data.message_id;
-            console.log('📱 WhatsApp Message ID alındı (n8n format):', whatsappMessageId);
+            console.log('📱 WhatsApp Message ID alındı (n8n format)');
           } else if (webhookResponse.data.messages && webhookResponse.data.messages[0]) {
             whatsappMessageId = webhookResponse.data.messages[0].id;
-            console.log('📱 WhatsApp Message ID alındı (WhatsApp format):', whatsappMessageId);
+            console.log('📱 WhatsApp Message ID alındı (WhatsApp format)');
           }
         }
 
@@ -865,17 +887,17 @@ router.post('/send', verifyToken, [
       session_id: session_id,
       direction: newMessage.direction,
       mesaj_turu: newMessage.mesaj_turu,
-      mesaj: newMessage.mesaj,
+      mesaj: mesaj_içeriği,
       mesaj_durumu: newMessage.mesaj_durumu,
       zaman: newMessage.zaman,
       replied_to_id: newMessage.replied_to_id,
-      replied_to_snapshot: newMessage.replied_to_snapshot,
+      replied_to_snapshot: repliedToSnapshot,
     });
 
     res.status(201).json({
       success: true,
       message: 'Mesaj gönderildi',
-      data: newMessage,
+      data: { ...newMessage, mesaj: mesaj_içeriği, replied_to_snapshot: repliedToSnapshot },
       webhook: {
         configured: !!webhookUrl,
         success: webhookSuccess,
@@ -884,7 +906,7 @@ router.post('/send', verifyToken, [
     });
 
   } catch (error) {
-    console.error('Send message error:', error);
+    console.error('Send message error:', error.message);
     res.status(500).json({ error: 'Mesaj gönderilemedi' });
   }
 });
@@ -910,6 +932,10 @@ router.post('/new-chat', verifyToken, [
   const displayName = (name && name.trim()) ? name.trim() : phone_number;
 
   try {
+    // KVKK: Kişi adını şifrele
+    const dek = await getUserDEK(pool, userId);
+    const encDisplayName = encryptText(displayName, dek);
+
     // Kişi varsa döndür, yoksa oluştur
     const result = await pool.query(
       `INSERT INTO "${userId}_people" (session_id, name, created_at, updated_at)
@@ -918,7 +944,7 @@ router.post('/new-chat', verifyToken, [
          SET updated_at = NOW(),
              name = COALESCE(EXCLUDED.name, "${userId}_people".name)
        RETURNING *`,
-      [phone_number, displayName]
+      [phone_number, encDisplayName]
     );
 
     const person = result.rows[0];
@@ -946,16 +972,23 @@ router.post('/new-chat', verifyToken, [
     );
 
     const extra = extraResult.rows[0];
+    const decryptedLastMsg = extra.last_message_data ? {
+      ...extra.last_message_data,
+      mesaj: decryptText(extra.last_message_data.mesaj, dek),
+    } : null;
+
     const fullPerson = {
       ...person,
+      name: decryptText(person.name, dek),
+      bilgi: decryptText(person.bilgi, dek),
       unread_count: extra.unread_count,
-      last_message_data: extra.last_message_data,
+      last_message_data: decryptedLastMsg,
     };
 
     res.json({ success: true, data: fullPerson });
 
   } catch (error) {
-    console.error('New chat error:', error);
+    console.error('New chat error:', error.message);
     res.status(500).json({ error: 'Sohbet başlatılamadı' });
   }
 });
@@ -995,13 +1028,30 @@ router.get('/people', verifyToken, async (req, res) => {
        ORDER BY p.last_message_at DESC NULLS LAST, p.created_at DESC`
     );
 
+    // KVKK: Kişi bilgilerini ve son mesaj önizlemesini çöz
+    const dek = await getUserDEK(pool, userId);
+    const decryptedRows = result.rows.map(row => {
+      const decrypted = {
+        ...row,
+        name: decryptText(row.name, dek),
+        bilgi: decryptText(row.bilgi, dek),
+      };
+      if (row.last_message_data && row.last_message_data.mesaj) {
+        decrypted.last_message_data = {
+          ...row.last_message_data,
+          mesaj: decryptText(row.last_message_data.mesaj, dek),
+        };
+      }
+      return decrypted;
+    });
+
     res.json({
       success: true,
-      data: result.rows
+      data: decryptedRows
     });
 
   } catch (error) {
-    console.error('Get people error:', error);
+    console.error('Get people error:', error.message);
     res.status(500).json({ error: 'Kişi listesi alınamadı' });
   }
 });
@@ -1095,16 +1145,27 @@ router.get('/chat/:session_id', verifyToken, async (req, res) => {
       hasMore = olderCheck.rows[0].has_more;
     }
 
+    // KVKK: Mesajları ve dosya adlarını çöz
+    const dek = await getUserDEK(pool, userId);
+    const decryptedRows = result.rows.map(row => ({
+      ...row,
+      mesaj: decryptText(row.mesaj, dek),
+      metadata: decryptJSON(row.metadata, dek),
+      replied_to_snapshot: decryptJSON(row.replied_to_snapshot, dek),
+      reactions: decryptJSON(row.reactions, dek),
+      original_name: decryptText(row.original_name, dek),
+    }));
+
     res.json({
       success: true,
-      data: result.rows,
-      count: result.rows.length,
+      data: decryptedRows,
+      count: decryptedRows.length,
       hasMore,
       oldestId
     });
 
   } catch (error) {
-    console.error('❌ Get chat error:', error);
+    console.error('❌ Get chat error:', error.message);
     res.status(500).json({ error: 'Mesajlar alınamadı' });
   }
 });
@@ -1132,13 +1193,15 @@ router.put('/people/:session_id', verifyToken, [
     const values = [];
     let paramIndex = 1;
 
+    // KVKK: Kişi bilgilerini şifrele
+    const dek = await getUserDEK(pool, userId);
     if (name !== undefined) {
       updates.push(`name = $${paramIndex++}`);
-      values.push(name);
+      values.push(encryptText(name, dek));
     }
     if (bilgi !== undefined) {
       updates.push(`bilgi = $${paramIndex++}`);
-      values.push(bilgi);
+      values.push(encryptText(bilgi, dek));
     }
     if (rol !== undefined) {
       updates.push(`rol = $${paramIndex++}`);
@@ -1160,14 +1223,16 @@ router.put('/people/:session_id', verifyToken, [
       return res.status(404).json({ error: 'Kişi bulunamadı' });
     }
 
+    // KVKK: Dönen veriyi çöz
+    const person = result.rows[0];
     res.json({
       success: true,
       message: 'Kişi bilgileri güncellendi',
-      data: result.rows[0]
+      data: { ...person, name: decryptText(person.name, dek), bilgi: decryptText(person.bilgi, dek) }
     });
 
   } catch (error) {
-    console.error('Update person error:', error);
+    console.error('Update person error:', error.message);
     res.status(500).json({ error: 'Kişi güncellenemedi' });
   }
 });
@@ -1209,7 +1274,7 @@ router.put('/people/:session_id/favorite', verifyToken, async (req, res) => {
     });
 
   } catch (error) {
-    console.error('Toggle favorite error:', error);
+    console.error('Toggle favorite error:', error.message);
     res.status(500).json({ error: 'Favori durumu değiştirilemedi' });
   }
 });
@@ -1289,12 +1354,16 @@ router.post('/upload', verifyToken, upload.single('file'), async (req, res) => {
 
     // 1. Mesaj kaydı oluştur (durum başlangıçta null - saat ikonu)
     const personId = peopleResult.rows.length > 0 ? peopleResult.rows[0].id : null;
+    // KVKK: Şifreleme anahtarını al
+    const dek = await getUserDEK(pool, userId);
+    const encMesaj = encryptText(mesaj || null, dek);
+
     const messageResult = await pool.query(
       `INSERT INTO "${userId}_chat"
        (person_id, direction, mesaj_turu, mesaj, mesaj_durumu, zaman)
        VALUES ($1, $2, $3, $4, $5, NOW())
        RETURNING *`,
-      [personId, 'out', mesajTuru, mesaj || null, null]
+      [personId, 'out', mesajTuru, encMesaj, null]
     );
 
     const message = messageResult.rows[0];
@@ -1308,10 +1377,12 @@ router.post('/upload', verifyToken, upload.single('file'), async (req, res) => {
     const fileId = `${timestamp}_${uuidShort}`;
     const storagePath = `uploads/${userId}/${diskFileName}`;
 
-    // R2'ye yükle
-    await storageService.upload(storagePath, req.file.buffer, req.file.mimetype);
+    // KVKK: Dosyayı şifrele → R2'ye yükle
+    const encryptedFileBuffer = encryptFile(req.file.buffer, dek);
+    await storageService.upload(storagePath, encryptedFileBuffer, req.file.mimetype);
 
-    // 3. Files tablosuna kaydet
+    // 3. Files tablosuna kaydet (KVKK: dosya adı şifreli)
+    const encUploadOriginalName = encryptText(req.file.originalname, dek);
     const fileResult = await pool.query(
       `INSERT INTO "${userId}_files" 
        (file_id, message_id, file_name, original_name, file_size, file_type, file_ext, storage_path) 
@@ -1321,7 +1392,7 @@ router.post('/upload', verifyToken, upload.single('file'), async (req, res) => {
         fileId,
         messageId,
         diskFileName,
-        req.file.originalname,
+        encUploadOriginalName,
         req.file.size,
         req.file.mimetype,
         ext.substring(1),
@@ -1370,10 +1441,10 @@ router.post('/upload', verifyToken, upload.single('file'), async (req, res) => {
         if (webhookResponse.data) {
           if (webhookResponse.data.message_id) {
             whatsappMessageId = webhookResponse.data.message_id;
-            console.log('📱 WhatsApp Message ID alındı (dosya - n8n format):', whatsappMessageId);
+            console.log('📱 WhatsApp Message ID alındı (dosya - n8n format)');
           } else if (webhookResponse.data.messages && webhookResponse.data.messages[0]) {
             whatsappMessageId = webhookResponse.data.messages[0].id;
-            console.log('📱 WhatsApp Message ID alındı (dosya - WhatsApp format):', whatsappMessageId);
+            console.log('📱 WhatsApp Message ID alındı (dosya - WhatsApp format)');
           }
         }
         
@@ -1397,11 +1468,12 @@ router.post('/upload', verifyToken, upload.single('file'), async (req, res) => {
     
     io.to(`user_${userId}`).emit('message_sent', {
       ...message,
+      mesaj: mesaj || null,
       session_id: session_id,
       file_id: fileId,
-      // File bilgilerini flat olarak ekle
+      // File bilgilerini flat olarak ekle (KVKK: original_name çözülmüş)
       file_name: fileInfo.file_name,
-      original_name: fileInfo.original_name,
+      original_name: decryptText(fileInfo.original_name, dek),
       file_size: fileInfo.file_size,
       file_type: fileInfo.file_type,
       file_ext: fileInfo.file_ext,
@@ -1424,7 +1496,7 @@ router.post('/upload', verifyToken, upload.single('file'), async (req, res) => {
     });
 
   } catch (error) {
-    console.error('File upload error:', error);
+    console.error('File upload error:', error.message);
     res.status(500).json({ error: 'Dosya yüklenemedi: ' + error.message });
   }
 });
@@ -1448,7 +1520,10 @@ router.get('/file/:file_id', verifyToken, async (req, res) => {
     }
     
     const file = result.rows[0];
-    const downloadFileName = file.original_name || file.file_name || `file_${file_id}`;
+    // KVKK: Şifreli dosya adını çöz
+    const dek = await getUserDEK(pool, userId);
+    const decOriginalName = decryptText(file.original_name, dek);
+    const downloadFileName = decOriginalName || file.file_name || `file_${file_id}`;
 
     // Path traversal koruması — storage_path uploads/ ile başlamalı
     const storagePath = file.storage_path.replace(/\\/g, '/');
@@ -1459,13 +1534,28 @@ router.get('/file/:file_id', verifyToken, async (req, res) => {
 
     const r2Object = await storageService.getObject(storagePath);
 
-    res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(downloadFileName)}"`);
-    res.setHeader('Content-Type', file.file_type || 'application/octet-stream');
-    if (r2Object.ContentLength) {
-      res.setHeader('Content-Length', r2Object.ContentLength);
+    // KVKK: Dosyayı çöz
+    const chunks = [];
+    for await (const chunk of r2Object.Body) {
+      chunks.push(chunk);
+    }
+    const encryptedBuffer = Buffer.concat(chunks);
+
+    let fileBuffer;
+    try {
+      fileBuffer = decryptFile(encryptedBuffer, dek);
+    } catch (_decErr) {
+      // Eski şifresiz dosya — olduğu gibi gönder
+      res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(downloadFileName)}"`);
+      res.setHeader('Content-Type', file.file_type || 'application/octet-stream');
+      res.setHeader('Content-Length', encryptedBuffer.length);
+      return res.end(encryptedBuffer);
     }
 
-    r2Object.Body.pipe(res);
+    res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(downloadFileName)}"`);
+    res.setHeader('Content-Type', file.file_type || 'application/octet-stream');
+    res.setHeader('Content-Length', fileBuffer.length);
+    res.end(fileBuffer);
     
   } catch (error) {
     // R2'de olmayan eski dosyalar (deploy öncesi disktekilerin kayıtları)
@@ -1476,7 +1566,7 @@ router.get('/file/:file_id', verifyToken, async (req, res) => {
     if (error.code === '42P01') {
       return res.status(404).json({ error: 'Dosya bulunamadı' });
     }
-    console.error('File download error:', error);
+    console.error('File download error:', error.message);
     res.status(500).json({ error: 'Dosya indirilemedi' });
   }
 });
@@ -1501,13 +1591,16 @@ router.get('/file-info/:file_id', verifyToken, async (req, res) => {
       return res.status(404).json({ error: 'Dosya bulunamadı' });
     }
     
+    // KVKK: Dosya adını çöz
+    const dek = await getUserDEK(pool, userId);
+    const fileData = result.rows[0];
     res.json({
       success: true,
-      data: result.rows[0]
+      data: { ...fileData, original_name: decryptText(fileData.original_name, dek) }
     });
     
   } catch (error) {
-    console.error('File info error:', error);
+    console.error('File info error:', error.message);
     res.status(500).json({ error: 'Dosya bilgisi alınamadı' });
   }
 });
@@ -1554,7 +1647,7 @@ router.post('/favorite/:session_id', verifyToken, async (req, res) => {
     });
 
   } catch (error) {
-    console.error('Toggle favorite error:', error);
+    console.error('Toggle favorite error:', error.message);
     res.status(500).json({ error: 'Favori durumu değiştirilemedi' });
   }
 });
@@ -1598,7 +1691,7 @@ router.post('/archive/:session_id', verifyToken, async (req, res) => {
     });
 
   } catch (error) {
-    console.error('Toggle archive error:', error);
+    console.error('Toggle archive error:', error.message);
     res.status(500).json({ error: 'Arşiv durumu değiştirilemedi' });
   }
 });
@@ -1642,7 +1735,7 @@ router.post('/mute/:session_id', verifyToken, async (req, res) => {
     });
 
   } catch (error) {
-    console.error('Toggle mute error:', error);
+    console.error('Toggle mute error:', error.message);
     res.status(500).json({ error: 'Sessiz durumu değiştirilemedi' });
   }
 });
@@ -1686,7 +1779,7 @@ router.post('/pin/:session_id', verifyToken, async (req, res) => {
     });
 
   } catch (error) {
-    console.error('Toggle pin error:', error);
+    console.error('Toggle pin error:', error.message);
     res.status(500).json({ error: 'Sabitleme durumu değiştirilemedi' });
   }
 });
@@ -1717,7 +1810,7 @@ router.post('/mark-read/:session_id', verifyToken, async (req, res) => {
     });
 
   } catch (error) {
-    console.error('Mark read error:', error);
+    console.error('Mark read error:', error.message);
     res.status(500).json({ error: 'Okundu işareti eklenemedi' });
   }
 });
@@ -1748,7 +1841,7 @@ router.post('/mark-unread/:session_id', verifyToken, async (req, res) => {
     });
 
   } catch (error) {
-    console.error('Mark unread error:', error);
+    console.error('Mark unread error:', error.message);
     res.status(500).json({ error: 'Okunmadı işareti eklenemedi' });
   }
 });
@@ -1792,7 +1885,7 @@ router.post('/block/:session_id', verifyToken, async (req, res) => {
     });
 
   } catch (error) {
-    console.error('Toggle block error:', error);
+    console.error('Toggle block error:', error.message);
     res.status(500).json({ error: 'Engelleme durumu değiştirilemedi' });
   }
 });
@@ -1864,7 +1957,7 @@ router.delete('/chat/:session_id', verifyToken, async (req, res) => {
     });
 
   } catch (error) {
-    console.error('Delete chat error:', error);
+    console.error('Delete chat error:', error.message);
     res.status(500).json({ error: 'Sohbet silinemedi' });
   }
 });
@@ -1879,27 +1972,33 @@ router.post('/update-person/:session_id', verifyToken, async (req, res) => {
   const { name, about } = req.body;
 
   try {
-    // Kişi bilgilerini güncelle
+    // KVKK: Kişi bilgilerini şifrele
+    const dek = await getUserDEK(pool, userId);
+    const encName = encryptText(name, dek);
+    const encAbout = encryptText(about, dek);
+
     const result = await pool.query(
       `UPDATE "${userId}_people" 
        SET name = $1, bilgi = $2 
        WHERE session_id = $3 
        RETURNING *`,
-      [name, about, session_id]
+      [encName, encAbout, session_id]
     );
 
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Kişi bulunamadı' });
     }
 
+    // KVKK: Dönen veriyi çöz
+    const person = result.rows[0];
     res.json({
       success: true,
       message: 'Kişi bilgileri güncellendi',
-      data: result.rows[0]
+      data: { ...person, name: decryptText(person.name, dek), bilgi: decryptText(person.bilgi, dek) }
     });
 
   } catch (error) {
-    console.error('Update person error:', error);
+    console.error('Update person error:', error.message);
     res.status(500).json({ error: 'Kişi bilgileri güncellenemedi' });
   }
 });
@@ -1969,7 +2068,7 @@ router.delete('/clear/:session_id', verifyToken, async (req, res) => {
     });
 
   } catch (error) {
-    console.error('Clear chat error:', error);
+    console.error('Clear chat error:', error.message);
     res.status(500).json({ error: 'Sohbet temizlenemedi' });
   }
 });
@@ -2045,7 +2144,7 @@ router.post('/webhook/status', verifyWebhookKey, async (req, res) => {
           return res.status(404).json({ error: 'Mesaj bulunamadı' });
         }
       } catch (error) {
-        console.error('❌ Mesaj güncelleme hatası:', error);
+        console.error('❌ Mesaj güncelleme hatası:', error.message);
         return res.status(500).json({ error: 'Mesaj güncellenemedi' });
       }
     }
@@ -2144,7 +2243,7 @@ router.post('/webhook/status', verifyWebhookKey, async (req, res) => {
     res.status(200).json({ success: true, message: 'Webhook işlendi' });
 
   } catch (error) {
-    console.error('❌ Webhook işleme hatası:', error);
+    console.error('❌ Webhook işleme hatası:', error.message);
     res.status(500).json({ error: 'Webhook işlenemedi' });
   }
 });

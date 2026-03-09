@@ -6,6 +6,7 @@ const pool = require('../config/database');
 const { verifyToken, isAdmin } = require('../middleware/auth');
 const { generateUserNumber, generateTemporaryPassword } = require('../utils/generators');
 const { sendNewUserEmail, sendPasswordResetEmail } = require('../services/emailService');
+const { generateEncryptedDEK } = require('../utils/encryption');
 
 // Tüm kullanıcıları listele (sadece admin)
 router.get('/users', verifyToken, isAdmin, async (req, res) => {
@@ -19,7 +20,7 @@ router.get('/users', verifyToken, isAdmin, async (req, res) => {
 
     res.json(result.rows);
   } catch (error) {
-    console.error('Get users error:', error);
+    console.error('Get users error:', error.message);
     res.status(500).json({ error: 'Kullanıcılar getirilemedi' });
   }
 });
@@ -56,17 +57,20 @@ router.post('/users', verifyToken, isAdmin, [
 
     // Kullanıcı oluştur
     const connType = connection_type || 'whatsapp_business';
+    // Şifreleme anahtarı (DEK) üret
+    const encryptionKey = generateEncryptedDEK();
+
     const result = await pool.query(
-      `INSERT INTO users (user_number, full_name, email, tel, webhook, password, role, is_first_login, connection_type) 
-       VALUES ($1, $2, $3, $4, $5, $6, $7, true, $8) 
+      `INSERT INTO users (user_number, full_name, email, tel, webhook, password, role, is_first_login, connection_type, encryption_key) 
+       VALUES ($1, $2, $3, $4, $5, $6, $7, true, $8, $9) 
        RETURNING id, user_number, full_name, email, tel, webhook, role, connection_type, created_at`,
-      [userNumber, fullName, email, tel || null, webhook, hashedPassword, role, connType]
+      [userNumber, fullName, email, tel || null, webhook, hashedPassword, role, connType, encryptionKey]
     );
 
     // Mail gönder (hata olsa bile kullanıcı oluşturulmuş olur)
     try {
       await sendNewUserEmail(email, fullName, userNumber, tempPassword);
-      console.log(`Yeni kullanıcı maili gönderildi: ${email}`);
+      console.log('Yeni kullanıcı maili gönderildi (userId:', result.rows[0].id, ')');
     } catch (emailError) {
       console.error('Email gönderme hatası:', emailError.message);
       // Mail gönderilemese bile devam et
@@ -83,7 +87,7 @@ router.post('/users', verifyToken, isAdmin, [
     });
 
   } catch (error) {
-    console.error('Create user error:', error);
+    console.error('Create user error:', error.message);
     res.status(500).json({ error: 'Kullanıcı oluşturulamadı' });
   }
 });
@@ -177,7 +181,7 @@ router.put('/users/:id', verifyToken, isAdmin, [
 
     res.json({ message: 'Kullanıcı güncellendi', user: result.rows[0] });
   } catch (error) {
-    console.error('Update user error:', error);
+    console.error('Update user error:', error.message);
     res.status(500).json({ error: 'Kullanıcı güncellenemedi' });
   }
 });
@@ -226,7 +230,7 @@ router.post('/users/:id/reset-password', verifyToken, isAdmin, async (req, res) 
         user.user_number, 
         tempPassword
       );
-      console.log(`Şifre sıfırlama maili gönderildi: ${user.email}`);
+      console.log('Şifre sıfırlama maili gönderildi (userId:', id, ')');
     } catch (emailError) {
       console.error('Email gönderme hatası:', emailError.message);
       // Mail gönderilemese bile şifre sıfırlandı
@@ -239,7 +243,7 @@ router.post('/users/:id/reset-password', verifyToken, isAdmin, async (req, res) 
     });
 
   } catch (error) {
-    console.error('Reset password error:', error);
+    console.error('Reset password error:', error.message);
     res.status(500).json({ error: 'Şifre sıfırlanamadı' });
   }
 });
@@ -285,7 +289,7 @@ router.delete('/users/:id', verifyToken, isAdmin, async (req, res) => {
 
     res.json({ message: 'Kullanıcı ve tüm verileri silindi', user: result.rows[0] });
   } catch (error) {
-    console.error('Delete user error:', error);
+    console.error('Delete user error:', error.message);
     res.status(500).json({ error: 'Kullanıcı silinemedi' });
   }
 });
@@ -303,7 +307,7 @@ router.get('/stats', verifyToken, isAdmin, async (req, res) => {
       adminCount: parseInt(adminCount.rows[0].count)
     });
   } catch (error) {
-    console.error('Get stats error:', error);
+    console.error('Get stats error:', error.message);
     res.status(500).json({ error: 'İstatistikler getirilemedi' });
   }
 });

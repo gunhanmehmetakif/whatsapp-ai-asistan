@@ -57,6 +57,7 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS webhook VARCHAR(500);
 ALTER TABLE users ADD COLUMN IF NOT EXISTS connection_type VARCHAR(20) DEFAULT 'whatsapp_business';
 ALTER TABLE users ADD COLUMN IF NOT EXISTS is_first_login BOOLEAN DEFAULT true;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMP;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS encryption_key TEXT;
 `,
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -359,6 +360,16 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+-- Mevcut kullanıcılara eksik encryption_key ata
+-- (migration script bu fonksiyonu çağırarak JS tarafında DEK üretir)
+-- Aşağıdaki fonksiyon sadece eksik kalanları rapor eder
+CREATE OR REPLACE FUNCTION get_users_without_encryption_key()
+RETURNS TABLE(user_id INTEGER) AS $$
+BEGIN
+    RETURN QUERY SELECT id FROM users WHERE encryption_key IS NULL;
+END;
+$$ LANGUAGE plpgsql;
+
 DROP TRIGGER IF EXISTS trigger_create_user_preferences ON users;
 CREATE TRIGGER trigger_create_user_preferences
     AFTER INSERT ON users FOR EACH ROW
@@ -497,6 +508,30 @@ async function runMigrations() {
       }
     }
     console.log('\n🎉 Tüm migration\'lar başarıyla tamamlandı!');
+
+    // ── Mevcut kullanıcılara eksik DEK ata ──
+    if (process.env.ENCRYPTION_MASTER_KEY) {
+      const { generateEncryptedDEK } = require('./utils/encryption');
+      const noKey = await client.query(
+        'SELECT id FROM users WHERE encryption_key IS NULL'
+      );
+      if (noKey.rows.length > 0) {
+        console.log(`\n🔑 ${noKey.rows.length} kullanıcıya şifreleme anahtarı atanıyor...`);
+        for (const row of noKey.rows) {
+          const encDek = generateEncryptedDEK();
+          await client.query(
+            'UPDATE users SET encryption_key = $1 WHERE id = $2',
+            [encDek, row.id]
+          );
+          console.log(`  ✅ User ${row.id} → DEK atandı`);
+        }
+        console.log('🔑 Tüm kullanıcılara şifreleme anahtarı atandı!');
+      } else {
+        console.log('\n🔑 Tüm kullanıcıların şifreleme anahtarı mevcut.');
+      }
+    } else {
+      console.log('\n⚠️  ENCRYPTION_MASTER_KEY tanımlanmamış — DEK ataması atlanıyor.');
+    }
   } finally {
     client.release();
     await pool.end();

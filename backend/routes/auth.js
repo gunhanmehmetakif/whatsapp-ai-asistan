@@ -138,7 +138,7 @@ router.get('/me', verifyToken, async (req, res) => {
       webhook: user.webhook
     });
   } catch (error) {
-    console.error('Me endpoint error:', error);
+    console.error('Me endpoint error:', error.message);
     res.status(500).json({ error: 'Kullanıcı bilgisi alınamadı' });
   }
 });
@@ -202,7 +202,7 @@ router.post('/login', [
     });
 
   } catch (error) {
-    console.error('Login error:', error);
+    console.error('Login error:', error.message);
     res.status(500).json({ error: 'Giriş sırasında bir hata oluştu' });
   }
 });
@@ -290,7 +290,7 @@ router.post('/change-password', verifyToken, [
     });
 
   } catch (error) {
-    console.error('Change password error:', error);
+    console.error('Change password error:', error.message);
     res.status(500).json({ error: 'Şifre değiştirme sırasında bir hata oluştu' });
   }
 });
@@ -345,7 +345,7 @@ router.post('/forgot-password', [
         user.user_number,
         tempPassword
       );
-      console.log(`Şifremi unuttum maili gönderildi: ${user.email}`);
+      console.log('Şifremi unuttum maili gönderildi (userId:', user.id, ')');
     } catch (emailError) {
       console.error('Email gönderme hatası:', emailError.message);
       return res.status(500).json({ error: 'Mail gönderilemedi. Lütfen yöneticinizle iletişime geçin.' });
@@ -356,7 +356,7 @@ router.post('/forgot-password', [
     });
 
   } catch (error) {
-    console.error('Forgot password error:', error);
+    console.error('Forgot password error:', error.message);
     res.status(500).json({ error: 'Bir hata oluştu. Lütfen tekrar deneyin.' });
   }
 });
@@ -425,7 +425,7 @@ router.post('/refresh-token', [
     });
 
   } catch (error) {
-    console.error('Refresh token error:', error);
+    console.error('Refresh token error:', error.message);
     res.status(500).json({ error: 'Token yenileme sırasında bir hata oluştu' });
   }
 });
@@ -445,7 +445,7 @@ router.post('/logout', async (req, res) => {
 
     res.json({ message: 'Çıkış başarılı' });
   } catch (error) {
-    console.error('Logout error:', error);
+    console.error('Logout error:', error.message);
     res.json({ message: 'Çıkış başarılı' }); // Hata olsa bile çıkış kabul et
   }
 });
@@ -459,7 +459,7 @@ router.post('/logout-all', verifyToken, async (req, res) => {
     );
     res.json({ message: 'Tüm oturumlardan çıkış yapıldı' });
   } catch (error) {
-    console.error('Logout all error:', error);
+    console.error('Logout all error:', error.message);
     res.status(500).json({ error: 'Tüm oturumlardan çıkış sırasında bir hata oluştu' });
   }
 });
@@ -492,7 +492,7 @@ router.get('/sessions', verifyToken, async (req, res) => {
 
     res.json({ sessions: result });
   } catch (error) {
-    console.error('Get sessions error:', error);
+    console.error('Get sessions error:', error.message);
     res.status(500).json({ error: 'Oturumlar alınamadı' });
   }
 });
@@ -526,7 +526,7 @@ router.delete('/sessions/:id', verifyToken, async (req, res) => {
 
     res.json({ message: 'Oturum sonlandırıldı' });
   } catch (error) {
-    console.error('Delete session error:', error);
+    console.error('Delete session error:', error.message);
     res.status(500).json({ error: 'Oturum sonlandırılamadı' });
   }
 });
@@ -561,7 +561,7 @@ router.delete('/sessions', verifyToken, async (req, res) => {
 
     res.json({ message: 'Diğer tüm oturumlar sonlandırıldı' });
   } catch (error) {
-    console.error('Delete all sessions error:', error);
+    console.error('Delete all sessions error:', error.message);
     res.status(500).json({ error: 'Oturumlar sonlandırılamadı' });
   }
 });

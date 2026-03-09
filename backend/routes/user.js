@@ -23,7 +23,7 @@ router.get('/profile', async (req, res) => {
 
     res.json(result.rows[0]);
   } catch (error) {
-    console.error('Profil getirme hatası:', error);
+    console.error('Profil getirme hatası:', error.message);
     res.status(500).json({ error: 'Profil bilgileri alınamadı' });
   }
 });
@@ -76,7 +76,7 @@ router.put('/profile', [
       user: result.rows[0]
     });
   } catch (error) {
-    console.error('Profil güncelleme hatası:', error);
+    console.error('Profil güncelleme hatası:', error.message);
     res.status(500).json({ error: 'Profil güncellenemedi' });
   }
 });
@@ -137,7 +137,7 @@ router.put('/change-password', [
 
     res.json({ message: 'Şifre başarıyla değiştirildi' });
   } catch (error) {
-    console.error('Şifre değiştirme hatası:', error);
+    console.error('Şifre değiştirme hatası:', error.message);
     res.status(500).json({ error: 'Şifre değiştirilemedi' });
   }
 });

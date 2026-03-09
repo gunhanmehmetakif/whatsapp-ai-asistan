@@ -62,7 +62,7 @@ router.post('/request', verifyToken, async (req, res) => {
     });
 
   } catch (error) {
-    console.error('Support request error:', error);
+    console.error('Support request error:', error.message);
     res.status(500).json({ 
       error: 'Talep gönderilemedi',
       details: error.message 

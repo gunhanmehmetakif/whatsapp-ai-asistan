@@ -240,7 +240,7 @@ io.on('connection', (socket) => {
   });
 
   socket.on('error', (error) => {
-    console.error('Socket error:', error);
+    console.error('Socket error:', error.message);
   });
 });
 
@@ -254,8 +254,7 @@ app.use((req, res) => {
 
 // Error handler
 app.use((err, req, res, next) => {
-  console.error(err.stack);
-  // 500 hatalarını alert olarak gönder
+  console.error('Server error:', err.message);
   sendAlert(
     '❌ 500 Sunucu Hatası',
     `${req.method} ${req.path} → ${err.message}`
@@ -265,13 +264,13 @@ app.use((err, req, res, next) => {
 
 // Yakalanmayan hatalar = kritik alert
 process.on('uncaughtException', (err) => {
-  console.error('💥 uncaughtException:', err);
+  console.error('💥 uncaughtException:', err.message);
   sendAlert('💥 Kritik Hata: uncaughtException', err.message);
 });
 
 process.on('unhandledRejection', (reason) => {
-  console.error('💥 unhandledRejection:', reason);
-  sendAlert('⚠️ Kritik Hata: unhandledRejection', String(reason));
+  console.error('💥 unhandledRejection:', reason instanceof Error ? reason.message : 'Unknown');
+  sendAlert('⚠️ Kritik Hata: unhandledRejection', reason instanceof Error ? reason.message : 'Unknown');
 });
 
 // Server'ı başlat (app.listen yerine server.listen - Socket.IO için gerekli)

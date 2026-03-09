@@ -13,20 +13,19 @@ const TestLogin = () => {
     setIsError(false);
 
     try {
-      console.log('🚀 Giriş denemesi:', { username, password });
+      // Giriş denemesi (hassas veri loglanmaz)
       
       const response = await axios.post('http://localhost:3000/api/auth/login', {
         username,
         password
       });
       
-      console.log('✅ Başarılı yanıt:', response.data);
+      console.log('✅ Giriş başarılı');
       setMessage(`✅ Başarılı! Token: ${response.data.token?.substring(0, 20)}...`);
       setIsError(false);
       
     } catch (error) {
-      console.error('❌ Hata detayı:', error);
-      console.error('❌ Hata response:', error.response?.data);
+      console.error('❌ Giriş hatası:', error.message);
       
       const errorMsg = error.response?.data?.error || error.message || 'Bilinmeyen hata';
       setMessage(`❌ Hata: ${errorMsg}`);

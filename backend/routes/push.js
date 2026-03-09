@@ -48,7 +48,7 @@ router.post('/subscribe', verifyToken, async (req, res) => {
     );
     res.json({ success: true });
   } catch (error) {
-    console.error('Push subscribe error:', error);
+    console.error('Push subscribe error:', error.message);
     res.status(500).json({ error: 'Abonelik kaydedilemedi' });
   }
 });
@@ -73,7 +73,7 @@ router.delete('/unsubscribe', verifyToken, async (req, res) => {
     );
     res.json({ success: true });
   } catch (error) {
-    console.error('Push unsubscribe error:', error);
+    console.error('Push unsubscribe error:', error.message);
     res.status(500).json({ error: 'Abonelik silinemedi' });
   }
 });
