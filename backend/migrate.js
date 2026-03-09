@@ -514,26 +514,31 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_resource   ON audit_logs(resource_type
 -- Eski logları temizleme fonksiyonu (retention policy)
 CREATE OR REPLACE FUNCTION cleanup_old_audit_logs()
 RETURNS INTEGER AS $$
-DECLARE deleted_count INTEGER;
+DECLARE
+    deleted_count INTEGER := 0;
+    tmp INTEGER;
 BEGIN
     -- Kimlik doğrulama & admin logları: 2 yıl
     DELETE FROM audit_logs
     WHERE action IN ('LOGIN_SUCCESS','LOGIN_FAILED','LOGOUT','SESSION_REVOKED',
                      'USER_CREATED','USER_UPDATED','USER_DELETED','PASSWORD_RESET_ADMIN')
       AND created_at < CURRENT_TIMESTAMP - INTERVAL '2 years';
-    GET DIAGNOSTICS deleted_count = ROW_COUNT;
+    GET DIAGNOSTICS tmp = ROW_COUNT;
+    deleted_count := deleted_count + tmp;
 
     -- Veri erişim logları: 1 yıl
     DELETE FROM audit_logs
     WHERE action IN ('FILE_DOWNLOADED','DATA_EXPORTED','CHAT_DELETED')
       AND created_at < CURRENT_TIMESTAMP - INTERVAL '1 year';
-    GET DIAGNOSTICS deleted_count = deleted_count + ROW_COUNT;
+    GET DIAGNOSTICS tmp = ROW_COUNT;
+    deleted_count := deleted_count + tmp;
 
     -- Profil/ayar logları: 6 ay
     DELETE FROM audit_logs
     WHERE action IN ('PROFILE_UPDATED','SETTINGS_CHANGED','PASSWORD_CHANGED')
       AND created_at < CURRENT_TIMESTAMP - INTERVAL '6 months';
-    GET DIAGNOSTICS deleted_count = deleted_count + ROW_COUNT;
+    GET DIAGNOSTICS tmp = ROW_COUNT;
+    deleted_count := deleted_count + tmp;
 
     RETURN deleted_count;
 END;
