@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const pool = require('../config/database');
 const { verifyToken } = require('../middleware/auth');
+const { logFromRequest, ACTIONS } = require('../utils/auditLogger');
 
 // ============================================
 // USER PREFERENCES ROUTES
@@ -235,6 +236,9 @@ router.put('/', verifyToken, async (req, res) => {
       message: 'Ayarlar başarıyla güncellendi',
       preferences: result.rows[0]
     });
+
+    // Audit log: ayarlar değiştirildi
+    await logFromRequest(req, ACTIONS.SETTINGS_CHANGED, 'settings', userId, { changed_fields: Object.keys(req.body).filter(k => req.body[k] !== undefined) });
 
   } catch (error) {
     console.error('Update preferences error:', error.message);

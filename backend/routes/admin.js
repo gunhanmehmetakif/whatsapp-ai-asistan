@@ -7,6 +7,7 @@ const { verifyToken, isAdmin } = require('../middleware/auth');
 const { generateUserNumber, generateTemporaryPassword } = require('../utils/generators');
 const { sendNewUserEmail, sendPasswordResetEmail } = require('../services/emailService');
 const { generateEncryptedDEK } = require('../utils/encryption');
+const { logFromRequest, ACTIONS } = require('../utils/auditLogger');
 
 // Tüm kullanıcıları listele (sadece admin)
 router.get('/users', verifyToken, isAdmin, async (req, res) => {
@@ -85,6 +86,9 @@ router.post('/users', verifyToken, isAdmin, [
       },
       warning: 'Bu şifreyi güvenli bir şekilde kullanıcıya iletin. Bu şifre bir daha gösterilmeyecektir.'
     });
+
+    // Audit log: kullanıcı oluşturuldu
+    await logFromRequest(req, ACTIONS.USER_CREATED, 'user', result.rows[0].id, { email, role, fullName });
 
   } catch (error) {
     console.error('Create user error:', error.message);
@@ -179,6 +183,9 @@ router.put('/users/:id', verifyToken, isAdmin, [
       return res.status(404).json({ error: 'Kullanıcı bulunamadı' });
     }
 
+    // Audit log: kullanıcı güncellendi
+    await logFromRequest(req, ACTIONS.USER_UPDATED, 'user', id, { updated_fields: Object.keys(req.body).filter(k => req.body[k] !== undefined) });
+
     res.json({ message: 'Kullanıcı güncellendi', user: result.rows[0] });
   } catch (error) {
     console.error('Update user error:', error.message);
@@ -242,6 +249,9 @@ router.post('/users/:id/reset-password', verifyToken, isAdmin, async (req, res) 
       warning: 'Bu şifreyi güvenli bir şekilde kullanıcıya iletin. Bu şifre bir daha gösterilmeyecektir.'
     });
 
+    // Audit log: admin tarafından şifre sıfırlama
+    await logFromRequest(req, ACTIONS.PASSWORD_RESET_ADMIN, 'user', id, { target_email: user.email });
+
   } catch (error) {
     console.error('Reset password error:', error.message);
     res.status(500).json({ error: 'Şifre sıfırlanamadı' });
@@ -271,6 +281,9 @@ router.delete('/users/:id', verifyToken, isAdmin, async (req, res) => {
       'DELETE FROM users WHERE id = $1 RETURNING id, username',
       [id]
     );
+
+    // Audit log: kullanıcı silindi
+    await logFromRequest(req, ACTIONS.USER_DELETED, 'user', id, { role: userRole });
 
     // Eğer role='user' ise dinamik tablolarını da sil
     if (userRole === 'user') {

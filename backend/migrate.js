@@ -488,6 +488,58 @@ DROP FUNCTION IF EXISTS update_last_message(VARCHAR, VARCHAR, TEXT, TIMESTAMP) C
 DROP FUNCTION IF EXISTS update_unread_count(VARCHAR, VARCHAR) CASCADE;
 `,
 
+// ═══════════════════════════════════════════════════════════════════════════
+// 8. AUDIT LOGS — KVKK Madde 12 Denetim Kaydı
+//    Kim, ne zaman, hangi oturumdan, ne yaptı?
+// ═══════════════════════════════════════════════════════════════════════════
+`
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id            BIGSERIAL PRIMARY KEY,
+    user_id       INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    session_id    INTEGER,
+    action        VARCHAR(50) NOT NULL,
+    resource_type VARCHAR(30),
+    resource_id   VARCHAR(100),
+    details       JSONB,
+    ip_address    VARCHAR(45),
+    user_agent    TEXT,
+    created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_logs_user_id    ON audit_logs(user_id);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_action     ON audit_logs(action);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_resource   ON audit_logs(resource_type, resource_id);
+
+-- Eski logları temizleme fonksiyonu (retention policy)
+CREATE OR REPLACE FUNCTION cleanup_old_audit_logs()
+RETURNS INTEGER AS $$
+DECLARE deleted_count INTEGER;
+BEGIN
+    -- Kimlik doğrulama & admin logları: 2 yıl
+    DELETE FROM audit_logs
+    WHERE action IN ('LOGIN_SUCCESS','LOGIN_FAILED','LOGOUT','SESSION_REVOKED',
+                     'USER_CREATED','USER_UPDATED','USER_DELETED','PASSWORD_RESET_ADMIN')
+      AND created_at < CURRENT_TIMESTAMP - INTERVAL '2 years';
+    GET DIAGNOSTICS deleted_count = ROW_COUNT;
+
+    -- Veri erişim logları: 1 yıl
+    DELETE FROM audit_logs
+    WHERE action IN ('FILE_DOWNLOADED','DATA_EXPORTED','CHAT_DELETED')
+      AND created_at < CURRENT_TIMESTAMP - INTERVAL '1 year';
+    GET DIAGNOSTICS deleted_count = deleted_count + ROW_COUNT;
+
+    -- Profil/ayar logları: 6 ay
+    DELETE FROM audit_logs
+    WHERE action IN ('PROFILE_UPDATED','SETTINGS_CHANGED','PASSWORD_CHANGED')
+      AND created_at < CURRENT_TIMESTAMP - INTERVAL '6 months';
+    GET DIAGNOSTICS deleted_count = deleted_count + ROW_COUNT;
+
+    RETURN deleted_count;
+END;
+$$ LANGUAGE plpgsql;
+`,
+
 ];
 
 async function runMigrations() {

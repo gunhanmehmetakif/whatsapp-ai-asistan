@@ -5,6 +5,7 @@ const { body, validationResult } = require('express-validator');
 const pool = require('../config/database');
 const { verifyToken } = require('../middleware/auth');
 const { validatePassword } = require('../utils/generators');
+const { logFromRequest, ACTIONS } = require('../utils/auditLogger');
 
 // Tüm route'lar için authentication gerekli
 router.use(verifyToken);
@@ -75,6 +76,10 @@ router.put('/profile', [
       message: 'Profil başarıyla güncellendi',
       user: result.rows[0]
     });
+
+    // Audit log: profil güncellendi
+    await logFromRequest(req, ACTIONS.PROFILE_UPDATED, 'user', req.user.id, { updated_fields: ['fullName', 'email', 'tel'].filter(k => req.body[k] !== undefined) });
+
   } catch (error) {
     console.error('Profil güncelleme hatası:', error.message);
     res.status(500).json({ error: 'Profil güncellenemedi' });
@@ -136,6 +141,10 @@ router.put('/change-password', [
     );
 
     res.json({ message: 'Şifre başarıyla değiştirildi' });
+
+    // Audit log: şifre değiştirildi
+    await logFromRequest(req, ACTIONS.PASSWORD_CHANGED, 'user', req.user.id);
+
   } catch (error) {
     console.error('Şifre değiştirme hatası:', error.message);
     res.status(500).json({ error: 'Şifre değiştirilemedi' });

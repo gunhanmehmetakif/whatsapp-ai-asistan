@@ -8,6 +8,7 @@ const pool = require('../config/database');
 const { validatePassword, generateTemporaryPassword } = require('../utils/generators');
 const { verifyToken } = require('../middleware/auth');
 const { sendPasswordResetEmail } = require('../services/emailService');
+const { logFromRequest, logAudit, ACTIONS } = require('../utils/auditLogger');
 
 // ─── Refresh Token Ayarları ─────────────────────────────────────────────
 const ACCESS_TOKEN_EXPIRY = '15m';    // Access token: 15 dakika
@@ -163,6 +164,8 @@ router.post('/login', [
     );
 
     if (result.rows.length === 0) {
+      const ip = (req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim();
+      await logAudit({ action: ACTIONS.LOGIN_FAILED, details: { userNumber, reason: 'user_not_found' }, ipAddress: ip, userAgent: req.headers['user-agent'] });
       return res.status(401).json({ error: 'Kullanıcı numarası veya şifre hatalı' });
     }
 
@@ -171,6 +174,8 @@ router.post('/login', [
     // Şifre kontrolü
     const validPassword = await bcrypt.compare(password, user.password);
     if (!validPassword) {
+      const ip = (req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim();
+      await logAudit({ userId: user.id, action: ACTIONS.LOGIN_FAILED, details: { reason: 'wrong_password' }, ipAddress: ip, userAgent: req.headers['user-agent'] });
       return res.status(401).json({ error: 'Kullanıcı numarası veya şifre hatalı' });
     }
 
@@ -185,6 +190,10 @@ router.post('/login', [
     const refreshToken = generateRefreshToken();
     const sessionId = await saveRefreshToken(user.id, refreshToken, req);
     const token = createAccessToken(user, sessionId);
+
+    // Audit log: başarılı giriş
+    const ip = (req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim();
+    await logAudit({ userId: user.id, sessionId, action: ACTIONS.LOGIN_SUCCESS, resourceType: 'user', resourceId: String(user.id), details: { role: user.role }, ipAddress: ip, userAgent: req.headers['user-agent'] });
 
     res.json({
       message: 'Giriş başarılı',
@@ -273,6 +282,9 @@ router.post('/change-password', verifyToken, [
     // Yeni access token oluştur
     const updatedUser = { ...user, is_first_login: false };
     const newToken = createAccessToken(updatedUser, newSessionId);
+
+    // Audit log: şifre değiştirildi
+    await logFromRequest(req, ACTIONS.PASSWORD_CHANGED, 'user', userId, { isFirstLogin: user.is_first_login });
 
     res.json({ 
       message: 'Şifre başarıyla değiştirildi',
@@ -443,6 +455,16 @@ router.post('/logout', async (req, res) => {
       );
     }
 
+    // Audit log: çıkış
+    const ip = (req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim();
+    try {
+      const token = req.headers.authorization?.replace('Bearer ', '');
+      if (token) {
+        const decoded = jwt.verify(token, process.env.JWT_SECRET);
+        await logAudit({ userId: decoded.id, sessionId: decoded.sid, action: ACTIONS.LOGOUT, ipAddress: ip, userAgent: req.headers['user-agent'] });
+      }
+    } catch (_) { /* token geçersizse bile çıkışa izin ver */ }
+
     res.json({ message: 'Çıkış başarılı' });
   } catch (error) {
     console.error('Logout error:', error.message);
@@ -457,6 +479,9 @@ router.post('/logout-all', verifyToken, async (req, res) => {
       `UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = $1 AND revoked_at IS NULL`,
       [req.user.id]
     );
+
+    await logFromRequest(req, ACTIONS.LOGOUT_ALL);
+
     res.json({ message: 'Tüm oturumlardan çıkış yapıldı' });
   } catch (error) {
     console.error('Logout all error:', error.message);
@@ -517,6 +542,8 @@ router.delete('/sessions/:id', verifyToken, async (req, res) => {
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Oturum bulunamadı' });
     }
+
+    await logFromRequest(req, ACTIONS.SESSION_REVOKED, 'session', sessionId);
 
     // Uzak oturumu gerçek zamanlı Socket.IO ile bildir
     const io = req.app.get('io');

@@ -277,4 +277,29 @@ process.on('unhandledRejection', (reason) => {
 server.listen(PORT, () => {
   console.log(`🚀 Server ${PORT} portunda çalışıyor`);
   console.log(`📡 Socket.IO hazır`);
+
+  // ─── KVKK: Periyodik Temizlik Görevleri ──────────────────────────────
+  // Her 24 saatte bir çalışır (sunucu ayakta kaldığı sürece)
+  const CLEANUP_INTERVAL = 24 * 60 * 60 * 1000; // 24 saat
+
+  async function runCleanupTasks() {
+    try {
+      // 1. Süresi dolmuş refresh token'ları temizle
+      const tokenResult = await pool.query('SELECT cleanup_expired_refresh_tokens()');
+      const tokenCount = tokenResult.rows[0]?.cleanup_expired_refresh_tokens || 0;
+      if (tokenCount > 0) console.log(`🧹 ${tokenCount} süresi dolmuş refresh token temizlendi`);
+
+      // 2. Eski audit logları temizle (retention policy)
+      const auditResult = await pool.query('SELECT cleanup_old_audit_logs()');
+      const auditCount = auditResult.rows[0]?.cleanup_old_audit_logs || 0;
+      if (auditCount > 0) console.log(`🧹 ${auditCount} eski audit log temizlendi`);
+    } catch (err) {
+      console.error('Temizlik görevi hatası:', err.message);
+    }
+  }
+
+  // İlk çalıştırma: 5 dakika sonra (sunucu başlangıcında DB yükünü azalt)
+  setTimeout(runCleanupTasks, 5 * 60 * 1000);
+  // Sonra her 24 saatte bir
+  setInterval(runCleanupTasks, CLEANUP_INTERVAL);
 });

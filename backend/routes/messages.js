@@ -11,6 +11,7 @@ const path = require('path');
 const { sendPushToUser } = require('./push');
 const storageService = require('../services/storageService');
 const { getUserDEK, encryptText, decryptText, encryptJSON, decryptJSON, encryptFile, decryptFile } = require('../utils/encryption');
+const { logFromRequest, ACTIONS } = require('../utils/auditLogger');
 
 // Multer yapılandırması — Tamamen R2, disk kullanılmıyor
 const multerStorage = multer.memoryStorage();
@@ -1555,6 +1556,10 @@ router.get('/file/:file_id', verifyToken, async (req, res) => {
     res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(downloadFileName)}"`);
     res.setHeader('Content-Type', file.file_type || 'application/octet-stream');
     res.setHeader('Content-Length', fileBuffer.length);
+
+    // Audit log: dosya indirildi
+    await logFromRequest(req, ACTIONS.FILE_DOWNLOADED, 'file', file_id, { file_type: file.file_type, file_size: fileBuffer.length });
+
     res.end(fileBuffer);
     
   } catch (error) {
@@ -1884,6 +1889,11 @@ router.post('/block/:session_id', verifyToken, async (req, res) => {
       data: result.rows[0]
     });
 
+    // Audit log: kişi engelleme
+    if (newStatus) {
+      await logFromRequest(req, ACTIONS.CONTACT_BLOCKED, 'contact', session_id, { blocked: newStatus });
+    }
+
   } catch (error) {
     console.error('Toggle block error:', error.message);
     res.status(500).json({ error: 'Engelleme durumu değiştirilemedi' });
@@ -1948,6 +1958,9 @@ router.delete('/chat/:session_id', verifyToken, async (req, res) => {
       `DELETE FROM "${userId}_people" WHERE session_id = $1 RETURNING *`,
       [session_id]
     );
+
+    // Audit log: sohbet silindi
+    await logFromRequest(req, ACTIONS.CHAT_DELETED, 'chat', session_id, { deleted_messages: deletedMessages.rowCount });
 
     res.json({
       success: true,
