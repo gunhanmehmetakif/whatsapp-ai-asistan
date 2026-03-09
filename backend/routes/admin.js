@@ -8,6 +8,7 @@ const { generateUserNumber, generateTemporaryPassword } = require('../utils/gene
 const { sendNewUserEmail, sendPasswordResetEmail } = require('../services/emailService');
 const { generateEncryptedDEK } = require('../utils/encryption');
 const { logFromRequest, ACTIONS } = require('../utils/auditLogger');
+const { deleteObject } = require('../services/storageService');
 
 // Tüm kullanıcıları listele (sadece admin)
 router.get('/users', verifyToken, isAdmin, async (req, res) => {
@@ -285,9 +286,22 @@ router.delete('/users/:id', verifyToken, isAdmin, async (req, res) => {
     // Audit log: kullanıcı silindi
     await logFromRequest(req, ACTIONS.USER_DELETED, 'user', id, { role: userRole });
 
-    // Eğer role='user' ise dinamik tablolarını da sil
+    // Eğer role='user' ise dinamik tablolarını ve R2 dosyalarını da sil
     if (userRole === 'user') {
       try {
+        // Önce R2'deki dosyaları sil
+        const filesResult = await pool.query(`SELECT storage_path FROM "${id}_files" WHERE storage_path IS NOT NULL`);
+        let r2Deleted = 0;
+        for (const row of filesResult.rows) {
+          try {
+            await deleteObject(row.storage_path);
+            r2Deleted++;
+          } catch (r2Err) {
+            console.error(`R2 dosya silme hatası (${row.storage_path}):`, r2Err.message);
+          }
+        }
+        if (r2Deleted > 0) console.log(`🗑️ R2'den ${r2Deleted} dosya silindi (kullanıcı ${id})`);
+
         await pool.query(`DROP TABLE IF EXISTS "${id}_chat" CASCADE`);
         await pool.query(`DROP TABLE IF EXISTS "${id}_files" CASCADE`);
         await pool.query(`DROP TABLE IF EXISTS "${id}_people" CASCADE`);
