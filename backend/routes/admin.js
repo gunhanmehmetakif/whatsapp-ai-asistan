@@ -269,7 +269,7 @@ router.delete('/users/:id', verifyToken, isAdmin, async (req, res) => {
     }
 
     // Kullanıcının var olduğunu ve rolünü kontrol et
-    const userCheck = await pool.query('SELECT id, username, role FROM users WHERE id = $1', [id]);
+    const userCheck = await pool.query('SELECT id, email, role FROM users WHERE id = $1', [id]);
     if (userCheck.rows.length === 0) {
       return res.status(404).json({ error: 'Kullanıcı bulunamadı' });
     }
@@ -278,7 +278,7 @@ router.delete('/users/:id', verifyToken, isAdmin, async (req, res) => {
 
     // Kullanıcıyı sil
     const result = await pool.query(
-      'DELETE FROM users WHERE id = $1 RETURNING id, username',
+      'DELETE FROM users WHERE id = $1 RETURNING id, email',
       [id]
     );
 
