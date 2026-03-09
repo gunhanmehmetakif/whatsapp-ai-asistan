@@ -186,6 +186,9 @@ router.post('/incoming', verifyWebhookKey, [
     let fileId = null;
     let fileInfo = null;
 
+    // KVKK: Şifreleme anahtarını al (dosya + mesaj şifreleme için gerekli)
+    const dek = await getUserDEK(pool, kullancı_id);
+
     // Dosya işleme (base64 veya URL)
     if ((file_base64 || file_url) && (mesaj_formatı === 'image' || mesaj_formatı === 'file' || mesaj_formatı === 'video' || mesaj_formatı === 'audio' || mesaj_formatı === 'sticker')) {
       try {
@@ -267,9 +270,6 @@ router.post('/incoming', verifyWebhookKey, [
 
     // Mesajı chat tablosuna kaydet (in = gelen)
     // ON CONFLICT: aynı whatsapp_message_id tekrar gelirse sessizce geç
-
-    // KVKK: Şifreleme anahtarını al
-    const dek = await getUserDEK(pool, kullancı_id);
 
     // Reply: context_id ile yanıtlanan mesajı bul
     let repliedToId = null;
