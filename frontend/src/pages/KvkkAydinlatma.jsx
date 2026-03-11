@@ -1,6 +1,6 @@
 const KvkkAydinlatma = () => {
   return (
-    <div className="min-h-screen overflow-y-auto bg-[#f6f8f6] dark:bg-[#112111] py-8 px-4 sm:px-6 transition-colors duration-200">
+    <div className="h-screen overflow-y-auto bg-[#f6f8f6] dark:bg-[#112111] py-8 px-4 sm:px-6 transition-colors duration-200">
       <div className="max-w-3xl mx-auto bg-white dark:bg-zinc-900 rounded-2xl shadow-lg border border-gray-100 dark:border-white/5 p-6 sm:p-10">
         {/* Header */}
         <div className="flex items-center gap-3 mb-8 pb-6 border-b border-gray-100 dark:border-white/10">

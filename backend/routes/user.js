@@ -194,8 +194,8 @@ router.get('/data-export', async (req, res) => {
 
     // 4. Dosya listesi (meta bilgi — dosya içeriği değil)
     const filesResult = await pool.query(
-      `SELECT id, file_id, message_id, original_name, file_size, file_type, created_at
-       FROM "${userId}_files" ORDER BY created_at DESC`
+      `SELECT id, file_id, message_id, original_name, file_size, file_type, uploaded_at
+       FROM "${userId}_files" ORDER BY uploaded_at DESC`
     );
     const files = filesResult.rows.map(f => ({
       ...f,
