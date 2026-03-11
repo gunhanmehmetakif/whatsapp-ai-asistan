@@ -154,10 +154,11 @@ router.put('/change-password', [
 
 // ─── Veri Dışa Aktarma (KVKK Md. 11 — İlgili Kişi Hakları) ─────────────
 
-// Kullanıcının kendi verilerini export et (JSON)
+// Kullanıcının kendi verilerini export et (ZIP veya JSON)
 router.get('/data-export', async (req, res) => {
   try {
     const userId = req.user.id;
+    const format = req.query.format || 'zip'; // zip (default) veya json
 
     // DEK al
     let dek = null;
@@ -208,34 +209,106 @@ router.get('/data-export', async (req, res) => {
       [userId]
     );
 
-    const exportData = {
-      export_date: new Date().toISOString(),
-      export_type: 'full',
-      profile,
-      preferences: prefsResult.rows[0] || {},
-      contacts: people,
-      contacts_count: people.length,
-      messages,
-      messages_count: messages.length,
-      files,
-      files_count: files.length,
-    };
-
     // Audit log
     await logFromRequest(req, ACTIONS.DATA_EXPORTED, 'user', userId, {
       type: 'full_export',
+      format,
       contacts_count: people.length,
       messages_count: messages.length,
       files_count: files.length,
     });
 
-    res.setHeader('Content-Type', 'application/json');
-    res.setHeader('Content-Disposition', `attachment; filename="kodbox-data-export-${userId}-${Date.now()}.json"`);
-    res.json(exportData);
+    // ── JSON format ──
+    if (format === 'json') {
+      const exportData = {
+        export_date: new Date().toISOString(),
+        export_type: 'full',
+        profile,
+        preferences: prefsResult.rows[0] || {},
+        contacts: people,
+        contacts_count: people.length,
+        messages,
+        messages_count: messages.length,
+        files,
+        files_count: files.length,
+      };
+      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('Content-Disposition', `attachment; filename="kodbox-verilerim-${Date.now()}.json"`);
+      return res.json(exportData);
+    }
+
+    // ── ZIP format (CSV dosyaları) ──
+    const archiver = require('archiver');
+    const BOM = '\uFEFF';
+    const escCsv = (v) => {
+      if (v == null) return '';
+      const s = String(v);
+      return s.includes(',') || s.includes('"') || s.includes('\n') ? '"' + s.replace(/"/g, '""') + '"' : s;
+    };
+    const formatDate = (d) => d ? new Date(d).toLocaleString('tr-TR') : '';
+
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="kodbox-verilerim-${Date.now()}.zip"`);
+
+    const archive = archiver('zip', { zlib: { level: 6 } });
+    archive.on('error', (err) => { throw err; });
+    archive.pipe(res);
+
+    // profil.csv
+    let profilCsv = BOM + 'Kullanıcı No,Ad Soyad,E-posta,Telefon,Rol,Kayıt Tarihi,Son Giriş\n';
+    profilCsv += [profile.user_number, escCsv(profile.full_name), escCsv(profile.email), escCsv(profile.tel), profile.role, formatDate(profile.created_at), formatDate(profile.last_login)].join(',') + '\n';
+    archive.append(profilCsv, { name: 'profil.csv' });
+
+    // tercihler.csv
+    const prefs = prefsResult.rows[0] || {};
+    let tercihCsv = BOM + 'Tema,Yazı Boyutu,Dil,Ses Bildirimi,Bildirimler\n';
+    tercihCsv += [prefs.theme || '', prefs.font_size || '', prefs.language || '', prefs.sound_enabled ? 'Evet' : 'Hayır', prefs.notifications_enabled ? 'Evet' : 'Hayır'].join(',') + '\n';
+    archive.append(tercihCsv, { name: 'tercihler.csv' });
+
+    // kisiler.csv
+    let kisilerCsv = BOM + 'ID,Numara,Ad,Bilgi,Rol,Favori,Arşiv,Sessiz,Sabit,Engelli,Oluşturma\n';
+    for (const p of people) {
+      kisilerCsv += [p.id, escCsv(p.session_id), escCsv(p.name), escCsv(p.bilgi), escCsv(p.rol), p.is_favorite ? 'Evet' : 'Hayır', p.is_archived ? 'Evet' : 'Hayır', p.is_muted ? 'Evet' : 'Hayır', p.is_pinned ? 'Evet' : 'Hayır', p.is_blocked ? 'Evet' : 'Hayır', formatDate(p.created_at)].join(',') + '\n';
+    }
+    archive.append(kisilerCsv, { name: 'kisiler.csv' });
+
+    // mesajlar.csv
+    let mesajlarCsv = BOM + 'ID,Kişi ID,Yön,Tür,Mesaj,Durum,Tarih\n';
+    for (const m of messages) {
+      mesajlarCsv += [m.id, m.person_id, m.direction === 'in' ? 'Gelen' : 'Giden', m.mesaj_turu, escCsv(m.mesaj), m.mesaj_durumu || '', formatDate(m.zaman)].join(',') + '\n';
+    }
+    archive.append(mesajlarCsv, { name: 'mesajlar.csv' });
+
+    // dosyalar.csv
+    let dosyalarCsv = BOM + 'ID,Dosya ID,Mesaj ID,Dosya Adı,Boyut (byte),Tür,Yükleme Tarihi\n';
+    for (const f of files) {
+      dosyalarCsv += [f.id, escCsv(f.file_id), f.message_id || '', escCsv(f.original_name), f.file_size, escCsv(f.file_type), formatDate(f.uploaded_at)].join(',') + '\n';
+    }
+    archive.append(dosyalarCsv, { name: 'dosyalar.csv' });
+
+    // export_bilgi.txt
+    const bilgi = `Kodbox Veri Dışa Aktarma Raporu
+================================
+Tarih: ${new Date().toLocaleString('tr-TR')}
+Kullanıcı: ${profile.full_name || ''} (${profile.user_number || ''})
+
+İçerik Özeti:
+- Kişi sayısı: ${people.length}
+- Mesaj sayısı: ${messages.length}${messages.length >= 10000 ? ' (son 10.000)' : ''}
+- Dosya sayısı: ${files.length}
+
+Not: Bu dosya KVKK Madde 11 kapsamında ilgili kişi hakkı olarak oluşturulmuştur.
+Dosya içerikleri (medya) dahil değildir, yalnızca meta bilgiler yer almaktadır.
+`;
+    archive.append(bilgi, { name: 'export_bilgi.txt' });
+
+    await archive.finalize();
 
   } catch (error) {
     console.error('Veri export hatası:', error.message);
-    res.status(500).json({ error: 'Veriler dışa aktarılamadı' });
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Veriler dışa aktarılamadı' });
+    }
   }
 });
 

@@ -84,3 +84,11 @@ valerian-*.json
 *.sql
 *.sql.bak
 database/dumps/
+
+# ========================
+# EXPORT / VERİ DOSYALARI
+# ========================
+*.docx
+denetim-loglari-*.csv
+islem-gecmisi-*.csv
+kodbox-verilerim-*.*

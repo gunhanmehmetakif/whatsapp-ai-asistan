@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { ArrowLeft, Download, FileText, Users, MessageSquare, ChevronLeft, ChevronRight, Search } from 'lucide-react';
+import { ArrowLeft, Download, FileText, Users, MessageSquare, ChevronLeft, ChevronRight, Search, Archive, FileJson } from 'lucide-react';
 import SessionsPanel from './SessionsPanel';
 import api from '../../../config/api';
 
@@ -496,15 +496,16 @@ const DataManagementSettings = () => {
     fetchLogs(1);
   }, [fetchLogs]);
 
-  const handleDataExport = async () => {
+  const handleDataExport = async (format = 'zip') => {
     setExportLoading(true);
     setExportSuccess('');
     try {
-      const response = await api.get('/user/data-export', { responseType: 'blob' });
+      const response = await api.get(`/user/data-export?format=${format}`, { responseType: 'blob' });
+      const ext = format === 'zip' ? 'zip' : 'json';
       const url = window.URL.createObjectURL(new Blob([response.data]));
       const link = document.createElement('a');
       link.href = url;
-      link.download = `kodbox-verilerim-${Date.now()}.json`;
+      link.download = `kodbox-verilerim-${Date.now()}.${ext}`;
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -542,24 +543,35 @@ const DataManagementSettings = () => {
     <div className="space-y-6">
       {/* Veri Dışa Aktarma */}
       <div className="space-y-3">
-        <h3 className="text-sm font-semibold text-gray-700 dark:text-d-muted">Verilerimi İndir</h3>
-        <div className="p-4 bg-gray-50 dark:bg-d-search rounded-lg space-y-3">
+        <div className="flex items-center gap-2">
+          <Download className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+          <h3 className="text-base font-bold text-gray-900 dark:text-d-text">Verilerimi İndir</h3>
+        </div>
+        <div className="p-4 bg-gray-50 dark:bg-d-search rounded-lg space-y-4">
           <p className="text-sm text-gray-600 dark:text-d-muted">
-            KVKK kapsamında tüm kişisel verilerinizi JSON formatında indirebilirsiniz. 
-            Bu dosya profil bilgileri, kişi listesi, mesaj geçmişi ve dosya listesini içerir.
+            KVKK kapsamında tüm kişisel verilerinizi indirebilirsiniz.
+            Profil bilgileri, kişi listesi, mesaj geçmişi ve dosya listesini içerir.
           </p>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-3">
             <button
-              onClick={handleDataExport}
+              onClick={() => handleDataExport('zip')}
               disabled={exportLoading}
               className="flex items-center gap-2 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {exportLoading ? (
                 <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white" />
               ) : (
-                <Download className="w-4 h-4" />
+                <Archive className="w-4 h-4" />
               )}
-              {exportLoading ? 'Hazırlanıyor...' : 'Tüm Verilerimi İndir'}
+              {exportLoading ? 'Hazırlanıyor...' : 'ZIP İndir (CSV)'}
+            </button>
+            <button
+              onClick={() => handleDataExport('json')}
+              disabled={exportLoading}
+              className="flex items-center gap-2 px-4 py-2.5 border border-emerald-600 dark:border-emerald-500 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-900/20 font-medium rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <FileJson className="w-4 h-4" />
+              JSON İndir
             </button>
           </div>
           {exportSuccess && (
@@ -575,10 +587,16 @@ const DataManagementSettings = () => {
         </div>
       </div>
 
+      {/* Ayırıcı */}
+      <div className="border-t border-gray-200 dark:border-d-border" />
+
       {/* İşlem Geçmişi */}
       <div className="space-y-3">
         <div className="flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-gray-700 dark:text-d-muted">İşlem Geçmişi</h3>
+          <div className="flex items-center gap-2">
+            <Search className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+            <h3 className="text-base font-bold text-gray-900 dark:text-d-text">İşlem Geçmişi</h3>
+          </div>
           <button
             onClick={handleLogExport}
             className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/20 hover:bg-emerald-100 dark:hover:bg-emerald-900/30 rounded-lg transition-colors"
