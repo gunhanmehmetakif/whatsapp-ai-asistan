@@ -188,7 +188,7 @@ router.post('/login', [
     if (!validPassword) {
       const attempts = (user.failed_login_attempts || 0) + 1;
       const MAX_ATTEMPTS = 5;
-      const LOCK_DURATION_MS = 60 * 1000; // 1 dakika
+      const LOCK_DURATION_MS = 10 * 60 * 1000; // 10 dakika
 
       if (attempts >= MAX_ATTEMPTS) {
         // Hesabı kilitle
