@@ -126,6 +126,11 @@ const SettingsPanel = ({ setViewMode, selectedCategory, setSelectedCategory, use
             <p className="text-xs text-red-400 dark:text-red-500 mt-0.5">Oturumu sonlandır</p>
           </div>
         </button>
+
+        {/* Version */}
+        <div className="px-6 py-3 text-center">
+          <span className="text-[11px] text-gray-400 dark:text-gray-600">Kodbox Sohbet v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '?'}</span>
+        </div>
       </div>
     </section>
   );
