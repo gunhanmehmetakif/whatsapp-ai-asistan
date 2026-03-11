@@ -17,17 +17,29 @@ export const AuthProvider = ({ children }) => {
 
   useEffect(() => {
     const initAuth = async () => {
-      // IndexedDB'den localStorage'a restore et (mobilde LS temizlenmiş olabilir)
-      await tokenStorage.restore();
-
-      const storedUser = tokenStorage.getUser();
+      // Önce senkron localStorage kontrolü (anında, IndexedDB beklemeye gerek yok)
       const token = tokenStorage.get();
       const refreshToken = tokenStorage.getRefresh();
+      const storedUser = tokenStorage.getUser();
+
+      // Hiçbir token yoksa → giriş yapılmamış, direkt login göster
+      if (!token && !refreshToken && !storedUser) {
+        setLoading(false);
+        return;
+      }
+
+      // Token var → IndexedDB'den restore et (mobil PWA'da LS temizlenmiş olabilir)
+      await tokenStorage.restore();
+
+      // Restore sonrası tekrar oku (IndexedDB'den geri gelmiş olabilir)
+      const restoredToken = tokenStorage.get();
+      const restoredRefresh = tokenStorage.getRefresh();
+      const restoredUser = tokenStorage.getUser();
     
-      if (storedUser && token) {
+      if (restoredUser && restoredToken) {
         // Önce localStorage'dan yükle (hızlı render)
         try {
-          setUser(JSON.parse(storedUser));
+          setUser(JSON.parse(restoredUser));
         } catch {
           // JSON parse hatası
         }
@@ -38,7 +50,7 @@ export const AuthProvider = ({ children }) => {
           tokenStorage.setUser(res.data);
           setUser(res.data);
           // Proaktif token yenilemeyi başlat
-          scheduleProactiveRefresh(token);
+          scheduleProactiveRefresh(restoredToken);
         } catch (err) {
           // 401/403: interceptor refresh denedi, başarısızsa buraya düşer
           // Her iki durumda da token geçersiz → oturumu temizle
@@ -48,10 +60,10 @@ export const AuthProvider = ({ children }) => {
         } finally {
           setLoading(false);
         }
-      } else if (refreshToken) {
+      } else if (restoredRefresh) {
         // Access token yok ama refresh token var → yenilemeyi dene
         try {
-          const res = await api.post('/auth/refresh-token', { refreshToken });
+          const res = await api.post('/auth/refresh-token', { refreshToken: restoredRefresh });
           const { token: newToken, refreshToken: newRefresh, user: userData } = res.data;
           tokenStorage.set(newToken);
           tokenStorage.setRefresh(newRefresh);

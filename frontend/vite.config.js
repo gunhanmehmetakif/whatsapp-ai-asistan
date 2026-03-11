@@ -60,6 +60,16 @@ export default defineConfig({
   build: {
     outDir: '../public',
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          // Vendor kütüphaneleri ayrı chunk'lara ayır (tarayıcı cache'inde kalır)
+          'vendor-react': ['react', 'react-dom', 'react-router-dom'],
+          'vendor-io': ['socket.io-client', 'axios'],
+          'vendor-icons': ['lucide-react'],
+        },
+      },
+    },
   },
   server: {
     host: '0.0.0.0',

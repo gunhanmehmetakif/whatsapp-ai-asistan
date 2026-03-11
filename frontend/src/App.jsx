@@ -3,13 +3,22 @@ import { AuthProvider } from './context/AuthContext';
 import { SocketProvider } from './context/SocketContext';
 import ProtectedRoute from './components/ProtectedRoute';
 import Login from './pages/Login';
-import TestLogin from './pages/TestLogin';
-import KvkkAydinlatma from './pages/KvkkAydinlatma';
-import AdminDashboard from './pages/admin/AdminDashboard';
-import UserDashboard from './pages/user/UserDashboard';
-import Profile from './pages/user/Profile';
 import './App.css';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, lazy, Suspense } from 'react';
+
+// Lazy-loaded sayfalar (login bundle'ından ayrılır)
+const TestLogin = lazy(() => import('./pages/TestLogin'));
+const KvkkAydinlatma = lazy(() => import('./pages/KvkkAydinlatma'));
+const AdminDashboard = lazy(() => import('./pages/admin/AdminDashboard'));
+const UserDashboard = lazy(() => import('./pages/user/UserDashboard'));
+const Profile = lazy(() => import('./pages/user/Profile'));
+
+// Sayfa yüklenirken gösterilecek fallback
+const PageLoader = () => (
+  <div className="h-screen flex items-center justify-center bg-gray-50 dark:bg-[#0b141a]">
+    <div className="w-10 h-10 border-4 border-emerald-500/30 border-t-emerald-500 rounded-full animate-spin" />
+  </div>
+);
 
 function UpdateToast() {
   const [show, setShow] = useState(false);
@@ -43,49 +52,60 @@ function UpdateToast() {
   );
 }
 
+// SocketProvider sarmalı — sadece korumalı route'larda aktif
+function ProtectedWithSocket({ children, requireAdmin = false }) {
+  return (
+    <SocketProvider>
+      <ProtectedRoute requireAdmin={requireAdmin}>
+        {children}
+      </ProtectedRoute>
+    </SocketProvider>
+  );
+}
+
 function App() {
   return (
     <AuthProvider>
-      <SocketProvider>
-        <BrowserRouter>
+      <BrowserRouter>
+        <Suspense fallback={<PageLoader />}>
           <Routes>
             <Route path="/" element={<Login />} />
             <Route path="/test" element={<TestLogin />} />
             <Route path="/kvkk-aydinlatma" element={<KvkkAydinlatma />} />
           
-          <Route 
-            path="/admin/dashboard" 
-            element={
-              <ProtectedRoute requireAdmin={true}>
-                <AdminDashboard />
-              </ProtectedRoute>
-            } 
-          />
+            <Route 
+              path="/admin/dashboard" 
+              element={
+                <ProtectedWithSocket requireAdmin={true}>
+                  <AdminDashboard />
+                </ProtectedWithSocket>
+              } 
+            />
           
-          <Route 
-            path="/user/dashboard" 
-            element={
-              <ProtectedRoute>
-                <UserDashboard />
-              </ProtectedRoute>
-            } 
-          />
+            <Route 
+              path="/user/dashboard" 
+              element={
+                <ProtectedWithSocket>
+                  <UserDashboard />
+                </ProtectedWithSocket>
+              } 
+            />
 
-          <Route 
-            path="/user/profile" 
-            element={
-              <ProtectedRoute>
-                <Profile />
-              </ProtectedRoute>
-            } 
-          />
+            <Route 
+              path="/user/profile" 
+              element={
+                <ProtectedWithSocket>
+                  <Profile />
+                </ProtectedWithSocket>
+              } 
+            />
 
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </Suspense>
         <UpdateToast />
       </BrowserRouter>
-    </SocketProvider>
-  </AuthProvider>
+    </AuthProvider>
   );
 }
 
