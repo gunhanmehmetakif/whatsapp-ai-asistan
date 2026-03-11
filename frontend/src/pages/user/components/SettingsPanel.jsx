@@ -98,7 +98,7 @@ const SettingsPanel = ({ setViewMode, selectedCategory, setSelectedCategory, use
       </div>
 
       {/* Categories List */}
-      <div className="flex-1 overflow-y-auto custom-scrollbar">
+      <div className="flex-1 overflow-y-auto custom-scrollbar pb-16 md:pb-0">
         {categories.map((category) => (
           <SettingCategory
             key={category.id}
