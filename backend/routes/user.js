@@ -1,11 +1,12 @@
 const express = require('express');
 const router = express.Router();
 const bcrypt = require('bcrypt');
-const { body, validationResult } = require('express-validator');
+const { body, query, validationResult } = require('express-validator');
 const pool = require('../config/database');
 const { verifyToken } = require('../middleware/auth');
 const { validatePassword } = require('../utils/generators');
 const { logFromRequest, ACTIONS } = require('../utils/auditLogger');
+const { getUserDEK, decryptText, decryptJSON } = require('../utils/encryption');
 
 // Tüm route'lar için authentication gerekli
 router.use(verifyToken);
@@ -148,6 +149,228 @@ router.put('/change-password', [
   } catch (error) {
     console.error('Şifre değiştirme hatası:', error.message);
     res.status(500).json({ error: 'Şifre değiştirilemedi' });
+  }
+});
+
+// ─── Veri Dışa Aktarma (KVKK Md. 11 — İlgili Kişi Hakları) ─────────────
+
+// Kullanıcının kendi verilerini export et (JSON)
+router.get('/data-export', async (req, res) => {
+  try {
+    const userId = req.user.id;
+
+    // DEK al
+    let dek = null;
+    try { dek = await getUserDEK(pool, userId); } catch (e) { /* DEK yoksa şifresiz devam */ }
+
+    // 1. Profil bilgileri
+    const profileResult = await pool.query(
+      'SELECT id, user_number, full_name, email, tel, role, created_at, last_login FROM users WHERE id = $1',
+      [userId]
+    );
+    const profile = profileResult.rows[0] || {};
+
+    // 2. Kişiler
+    const peopleResult = await pool.query(
+      `SELECT id, session_id, name, bilgi, rol, is_favorite, is_archived, is_muted, is_pinned, is_blocked, created_at 
+       FROM "${userId}_people" ORDER BY created_at DESC`
+    );
+    const people = peopleResult.rows.map(p => ({
+      ...p,
+      name: dek ? decryptText(p.name, dek) : p.name,
+      bilgi: dek ? decryptText(p.bilgi, dek) : p.bilgi,
+    }));
+
+    // 3. Mesajlar (son 10.000 — büyük export'lar için sınır)
+    const chatResult = await pool.query(
+      `SELECT c.id, c.person_id, c.direction, c.mesaj_turu, c.mesaj, c.mesaj_durumu, c.zaman
+       FROM "${userId}_chat" c
+       ORDER BY c.zaman DESC LIMIT 10000`
+    );
+    const messages = chatResult.rows.map(m => ({
+      ...m,
+      mesaj: dek ? decryptText(m.mesaj, dek) : m.mesaj,
+    }));
+
+    // 4. Dosya listesi (meta bilgi — dosya içeriği değil)
+    const filesResult = await pool.query(
+      `SELECT id, file_id, message_id, original_name, file_size, file_type, created_at
+       FROM "${userId}_files" ORDER BY created_at DESC`
+    );
+    const files = filesResult.rows.map(f => ({
+      ...f,
+      original_name: dek ? decryptText(f.original_name, dek) : f.original_name,
+    }));
+
+    // 5. Tercihler
+    const prefsResult = await pool.query(
+      'SELECT theme, font_size, language, sound_enabled, notifications_enabled FROM user_preferences WHERE user_id = $1',
+      [userId]
+    );
+
+    const exportData = {
+      export_date: new Date().toISOString(),
+      export_type: 'full',
+      profile,
+      preferences: prefsResult.rows[0] || {},
+      contacts: people,
+      contacts_count: people.length,
+      messages,
+      messages_count: messages.length,
+      files,
+      files_count: files.length,
+    };
+
+    // Audit log
+    await logFromRequest(req, ACTIONS.DATA_EXPORTED, 'user', userId, {
+      type: 'full_export',
+      contacts_count: people.length,
+      messages_count: messages.length,
+      files_count: files.length,
+    });
+
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Content-Disposition', `attachment; filename="kodbox-data-export-${userId}-${Date.now()}.json"`);
+    res.json(exportData);
+
+  } catch (error) {
+    console.error('Veri export hatası:', error.message);
+    res.status(500).json({ error: 'Veriler dışa aktarılamadı' });
+  }
+});
+
+// ─── İşlem Geçmişi (Audit Log — Kullanıcının kendi logları) ────────────
+
+router.get('/audit-logs', [
+  query('start').optional().isISO8601().withMessage('Geçersiz başlangıç tarihi'),
+  query('end').optional().isISO8601().withMessage('Geçersiz bitiş tarihi'),
+  query('action').optional().trim(),
+  query('page').optional().isInt({ min: 1 }).withMessage('Sayfa numarası geçersiz'),
+], async (req, res) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    return res.status(400).json({ error: errors.array()[0].msg });
+  }
+
+  try {
+    const userId = req.user.id;
+    const page = parseInt(req.query.page) || 1;
+    const limit = 20;
+    const offset = (page - 1) * limit;
+
+    // Filtre koşulları
+    const conditions = ['user_id = $1'];
+    const params = [userId];
+    let paramIndex = 2;
+
+    if (req.query.start) {
+      conditions.push(`created_at >= $${paramIndex}`);
+      params.push(req.query.start);
+      paramIndex++;
+    }
+    if (req.query.end) {
+      conditions.push(`created_at <= $${paramIndex}`);
+      params.push(req.query.end);
+      paramIndex++;
+    }
+    if (req.query.action) {
+      conditions.push(`action = $${paramIndex}`);
+      params.push(req.query.action);
+      paramIndex++;
+    }
+
+    const whereClause = conditions.join(' AND ');
+
+    // Toplam sayıyı al
+    const countResult = await pool.query(
+      `SELECT COUNT(*) FROM audit_logs WHERE ${whereClause}`,
+      params
+    );
+    const total = parseInt(countResult.rows[0].count);
+
+    // Sayfalı sonuç
+    const logsResult = await pool.query(
+      `SELECT id, action, resource_type, resource_id, details, ip_address, 
+              LEFT(user_agent, 100) as user_agent, created_at
+       FROM audit_logs 
+       WHERE ${whereClause}
+       ORDER BY created_at DESC
+       LIMIT $${paramIndex} OFFSET $${paramIndex + 1}`,
+      [...params, limit, offset]
+    );
+
+    res.json({
+      logs: logsResult.rows,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+      }
+    });
+
+  } catch (error) {
+    console.error('Audit log getirme hatası:', error.message);
+    res.status(500).json({ error: 'İşlem geçmişi alınamadı' });
+  }
+});
+
+// Kullanıcının kendi loglarını CSV olarak export et
+router.get('/audit-logs/export', [
+  query('start').optional().isISO8601().withMessage('Geçersiz başlangıç tarihi'),
+  query('end').optional().isISO8601().withMessage('Geçersiz bitiş tarihi'),
+], async (req, res) => {
+  try {
+    const userId = req.user.id;
+
+    const conditions = ['user_id = $1'];
+    const params = [userId];
+    let paramIndex = 2;
+
+    if (req.query.start) {
+      conditions.push(`created_at >= $${paramIndex}`);
+      params.push(req.query.start);
+      paramIndex++;
+    }
+    if (req.query.end) {
+      conditions.push(`created_at <= $${paramIndex}`);
+      params.push(req.query.end);
+      paramIndex++;
+    }
+
+    const whereClause = conditions.join(' AND ');
+
+    const logsResult = await pool.query(
+      `SELECT action, resource_type, resource_id, ip_address, 
+              LEFT(user_agent, 100) as user_agent, created_at
+       FROM audit_logs 
+       WHERE ${whereClause}
+       ORDER BY created_at DESC
+       LIMIT 50000`,
+      params
+    );
+
+    // CSV oluştur
+    const csvHeader = 'Tarih,İşlem,Kaynak Türü,Kaynak ID,IP Adresi,Tarayıcı\n';
+    const csvRows = logsResult.rows.map(row => {
+      const date = new Date(row.created_at).toLocaleString('tr-TR');
+      return `"${date}","${row.action}","${row.resource_type || ''}","${row.resource_id || ''}","${row.ip_address || ''}","${(row.user_agent || '').replace(/"/g, '""')}"`;
+    }).join('\n');
+
+    // Audit log: export yapıldı
+    await logFromRequest(req, ACTIONS.AUDIT_LOG_EXPORTED, 'audit_log', userId, {
+      row_count: logsResult.rows.length,
+      filters: { start: req.query.start, end: req.query.end },
+    });
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="islem-gecmisi-${userId}-${Date.now()}.csv"`);
+    // UTF-8 BOM for Excel compatibility
+    res.send('\uFEFF' + csvHeader + csvRows);
+
+  } catch (error) {
+    console.error('Audit log export hatası:', error.message);
+    res.status(500).json({ error: 'İşlem geçmişi dışa aktarılamadı' });
   }
 });
 

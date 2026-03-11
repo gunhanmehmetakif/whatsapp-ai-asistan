@@ -65,12 +65,22 @@ temp/
 .parcel-cache/
 
 # ========================
+# HASSAS BELGELER / ANAHTARLAR
+# ========================
+*.pem
+*.key
+*.pdf
+*-credentials.json
+*service-account*.json
+valerian-*.json
+
+# ========================
 # BÜYÜK / GEREKSİZ DOSYALAR
 # ========================
 *.zip
 *.tar.gz
 *.rar
 
-fullveritabna�.sql
+*.sql
 *.sql.bak
 database/dumps/

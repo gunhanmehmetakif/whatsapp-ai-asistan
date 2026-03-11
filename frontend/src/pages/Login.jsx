@@ -268,6 +268,11 @@ const Login = () => {
                     'Giriş Yap'
                   )}
                 </button>
+
+                <p className="text-xs text-zinc-400 dark:text-zinc-500 text-center mt-3 leading-relaxed">
+                  Giriş yaparak kişisel verilerinizin 6698 sayılı KVKK kapsamında işleneceğini kabul etmiş olursunuz.{' '}
+                  <a href="/kvkk-aydinlatma" target="_blank" className="text-[#19b319] hover:underline">Aydınlatma Metni</a>
+                </p>
               </form>
             ) : (
               // Forgot Password Form
@@ -365,10 +370,12 @@ const Login = () => {
       {/* Footer */}
       <footer className="py-4 sm:py-6 text-center text-zinc-400 text-xs">
         <p>© 2024 <span className="font-semibold text-zinc-500 dark:text-zinc-300">Kodbox</span>. Tüm hakları saklıdır.</p>
-        <div className="mt-2 flex justify-center gap-4">
-          <a href="#" className="hover:text-[#19b319] transition-colors">Gizlilik Politikası</a>
+        <div className="mt-2 flex justify-center gap-4 flex-wrap">
+          <a href="/kvkk-aydinlatma" target="_blank" className="hover:text-[#19b319] transition-colors">KVKK Aydınlatma</a>
           <span>•</span>
-          <a href="#" className="hover:text-[#19b319] transition-colors">Kullanım Koşulları</a>
+          <a href="/gizlilik-politikasi" target="_blank" className="hover:text-[#19b319] transition-colors">Gizlilik Politikası</a>
+          <span>•</span>
+          <a href="/kullanim-kosullari" target="_blank" className="hover:text-[#19b319] transition-colors">Kullanım Koşulları</a>
           <span>•</span>
           <a 
             href="https://wa.me/905000000000" 

@@ -1,4 +1,4 @@
-import { ArrowLeft, Monitor, Key, Lock, MessageSquare, Bell, Video, User, LogOut, Smartphone } from 'lucide-react';
+import { ArrowLeft, Monitor, Key, Lock, MessageSquare, Bell, Video, User, LogOut, Smartphone, Database } from 'lucide-react';
 
 const SettingCategory = ({ icon: Icon, title, subtitle, isSelected, onClick }) => {
   return (
@@ -62,6 +62,12 @@ const SettingsPanel = ({ setViewMode, selectedCategory, setSelectedCategory, use
       icon: Smartphone,
       title: 'Aktif Oturumlar',
       subtitle: 'Bağlı cihazları yönet',
+    },
+    {
+      id: 'data-management',
+      icon: Database,
+      title: 'Veri Yönetimi',
+      subtitle: 'Verilerimi indir, işlem geçmişi',
     },
   ];
 

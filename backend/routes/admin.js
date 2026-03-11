@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const bcrypt = require('bcrypt');
-const { body, validationResult } = require('express-validator');
+const { body, query, validationResult } = require('express-validator');
 const pool = require('../config/database');
 const { verifyToken, isAdmin } = require('../middleware/auth');
 const { generateUserNumber, generateTemporaryPassword } = require('../utils/generators');
@@ -336,6 +336,182 @@ router.get('/stats', verifyToken, isAdmin, async (req, res) => {
   } catch (error) {
     console.error('Get stats error:', error.message);
     res.status(500).json({ error: 'İstatistikler getirilemedi' });
+  }
+});
+
+// ─── Denetim Logları (Admin — KVKK Md. 15) ─────────────────────────────
+
+// Tüm kullanıcıların audit loglarını getir (sayfalı)
+router.get('/audit-logs', verifyToken, isAdmin, [
+  query('user_id').optional().isInt().withMessage('Geçersiz kullanıcı ID'),
+  query('start').optional().isISO8601().withMessage('Geçersiz başlangıç tarihi'),
+  query('end').optional().isISO8601().withMessage('Geçersiz bitiş tarihi'),
+  query('action').optional().trim(),
+  query('page').optional().isInt({ min: 1 }).withMessage('Sayfa numarası geçersiz'),
+  query('limit').optional().isInt({ min: 10, max: 100 }).withMessage('Limit 10-100 arası olmalı'),
+], async (req, res) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    return res.status(400).json({ error: errors.array()[0].msg });
+  }
+
+  try {
+    const page = parseInt(req.query.page) || 1;
+    const limit = parseInt(req.query.limit) || 50;
+    const offset = (page - 1) * limit;
+
+    const conditions = [];
+    const params = [];
+    let paramIndex = 1;
+
+    if (req.query.user_id) {
+      conditions.push(`a.user_id = $${paramIndex}`);
+      params.push(parseInt(req.query.user_id));
+      paramIndex++;
+    }
+    if (req.query.start) {
+      conditions.push(`a.created_at >= $${paramIndex}`);
+      params.push(req.query.start);
+      paramIndex++;
+    }
+    if (req.query.end) {
+      conditions.push(`a.created_at <= $${paramIndex}`);
+      params.push(req.query.end);
+      paramIndex++;
+    }
+    if (req.query.action) {
+      conditions.push(`a.action = $${paramIndex}`);
+      params.push(req.query.action);
+      paramIndex++;
+    }
+
+    const whereClause = conditions.length > 0 ? 'WHERE ' + conditions.join(' AND ') : '';
+
+    // Toplam
+    const countResult = await pool.query(
+      `SELECT COUNT(*) FROM audit_logs a ${whereClause}`,
+      params
+    );
+    const total = parseInt(countResult.rows[0].count);
+
+    // Sayfalı sonuç + kullanıcı adı join
+    const logsResult = await pool.query(
+      `SELECT a.id, a.user_id, u.full_name as user_name, u.user_number,
+              a.action, a.resource_type, a.resource_id, a.details, 
+              a.ip_address, LEFT(a.user_agent, 100) as user_agent, a.created_at
+       FROM audit_logs a
+       LEFT JOIN users u ON a.user_id = u.id
+       ${whereClause}
+       ORDER BY a.created_at DESC
+       LIMIT $${paramIndex} OFFSET $${paramIndex + 1}`,
+      [...params, limit, offset]
+    );
+
+    // Filtre seçenekleri (distinct aksiyonlar)
+    const actionsResult = await pool.query(
+      'SELECT DISTINCT action FROM audit_logs ORDER BY action'
+    );
+
+    res.json({
+      logs: logsResult.rows,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+      },
+      availableActions: actionsResult.rows.map(r => r.action),
+    });
+
+  } catch (error) {
+    console.error('Admin audit log hatası:', error.message);
+    res.status(500).json({ error: 'Denetim logları alınamadı' });
+  }
+});
+
+// Admin audit log export (CSV/JSON)
+router.get('/audit-logs/export', verifyToken, isAdmin, [
+  query('user_id').optional().isInt().withMessage('Geçersiz kullanıcı ID'),
+  query('start').notEmpty().isISO8601().withMessage('Başlangıç tarihi zorunlu'),
+  query('end').notEmpty().isISO8601().withMessage('Bitiş tarihi zorunlu'),
+  query('action').optional().trim(),
+  query('format').optional().isIn(['csv', 'json']).withMessage('Format csv veya json olmalı'),
+], async (req, res) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    return res.status(400).json({ error: errors.array()[0].msg });
+  }
+
+  try {
+    const format = req.query.format || 'csv';
+
+    const conditions = ['a.created_at >= $1', 'a.created_at <= $2'];
+    const params = [req.query.start, req.query.end];
+    let paramIndex = 3;
+
+    if (req.query.user_id) {
+      conditions.push(`a.user_id = $${paramIndex}`);
+      params.push(parseInt(req.query.user_id));
+      paramIndex++;
+    }
+    if (req.query.action) {
+      conditions.push(`a.action = $${paramIndex}`);
+      params.push(req.query.action);
+      paramIndex++;
+    }
+
+    const whereClause = 'WHERE ' + conditions.join(' AND ');
+
+    const logsResult = await pool.query(
+      `SELECT a.user_id, u.full_name as user_name, u.user_number,
+              a.action, a.resource_type, a.resource_id, a.details,
+              a.ip_address, LEFT(a.user_agent, 100) as user_agent, a.created_at
+       FROM audit_logs a
+       LEFT JOIN users u ON a.user_id = u.id
+       ${whereClause}
+       ORDER BY a.created_at DESC
+       LIMIT 50000`,
+      params
+    );
+
+    // Audit log: admin export yaptı
+    await logFromRequest(req, ACTIONS.ADMIN_AUDIT_EXPORT, 'audit_log', null, {
+      row_count: logsResult.rows.length,
+      filters: {
+        user_id: req.query.user_id || null,
+        start: req.query.start,
+        end: req.query.end,
+        action: req.query.action || null,
+      },
+      format,
+    });
+
+    if (format === 'json') {
+      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('Content-Disposition', `attachment; filename="audit-logs-export-${Date.now()}.json"`);
+      return res.json({
+        export_date: new Date().toISOString(),
+        filters: { user_id: req.query.user_id, start: req.query.start, end: req.query.end, action: req.query.action },
+        total: logsResult.rows.length,
+        logs: logsResult.rows,
+      });
+    }
+
+    // CSV (varsayılan)
+    const csvHeader = 'Tarih,Kullanıcı No,Kullanıcı Adı,İşlem,Kaynak Türü,Kaynak ID,Detaylar,IP Adresi,Tarayıcı\n';
+    const csvRows = logsResult.rows.map(row => {
+      const date = new Date(row.created_at).toLocaleString('tr-TR');
+      const details = row.details ? JSON.stringify(row.details).replace(/"/g, '""') : '';
+      return `"${date}","${row.user_number || ''}","${row.user_name || ''}","${row.action}","${row.resource_type || ''}","${row.resource_id || ''}","${details}","${row.ip_address || ''}","${(row.user_agent || '').replace(/"/g, '""')}"`;
+    }).join('\n');
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="audit-logs-export-${Date.now()}.csv"`);
+    res.send('\uFEFF' + csvHeader + csvRows);
+
+  } catch (error) {
+    console.error('Admin audit log export hatası:', error.message);
+    res.status(500).json({ error: 'Denetim logları dışa aktarılamadı' });
   }
 });
 

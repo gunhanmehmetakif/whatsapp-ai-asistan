@@ -27,6 +27,14 @@ const AdminDashboard = () => {
   const [editUserError, setEditUserError] = useState('');
   const [createdUserCredentials, setCreatedUserCredentials] = useState(null);
 
+  // Audit log state
+  const [auditLogs, setAuditLogs] = useState([]);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditPagination, setAuditPagination] = useState({ page: 1, totalPages: 1, total: 0 });
+  const [auditFilters, setAuditFilters] = useState({ user_id: '', start: '', end: '', action: '' });
+  const [auditAvailableActions, setAuditAvailableActions] = useState([]);
+  const [auditExporting, setAuditExporting] = useState(false);
+
   // Bootstrap CSS'i sadece bu component için yükle
   useEffect(() => {
     const link = document.createElement('link');
@@ -170,6 +178,69 @@ const AdminDashboard = () => {
   const handlePasswordChanged = () => {
     setShowFirstLoginModal(false);
   };
+
+  // Audit log fonksiyonları
+  const ACTION_LABELS = {
+    LOGIN_SUCCESS: 'Giriş', LOGIN_FAILED: 'Başarısız Giriş', LOGOUT: 'Çıkış',
+    LOGOUT_ALL: 'Tüm Oturumları Kapat', SESSION_REVOKED: 'Oturum İptal',
+    PASSWORD_CHANGED: 'Şifre Değişikliği', PROFILE_UPDATED: 'Profil Güncelleme',
+    SETTINGS_CHANGED: 'Ayar Değişikliği', DATA_EXPORTED: 'Veri Dışa Aktarma',
+    AUDIT_LOG_EXPORTED: 'Log Dışa Aktarma', ADMIN_AUDIT_EXPORT: 'Admin Log Export',
+    USER_CREATED: 'Kullanıcı Oluşturma', USER_UPDATED: 'Kullanıcı Güncelleme',
+    USER_DELETED: 'Kullanıcı Silme', PASSWORD_RESET_ADMIN: 'Admin Şifre Sıfırlama',
+    FILE_DOWNLOADED: 'Dosya İndirme', CHAT_DELETED: 'Sohbet Silme',
+    CONTACT_BLOCKED: 'Kişi Engelleme',
+  };
+
+  const loadAuditLogs = async (page = 1) => {
+    setAuditLoading(true);
+    try {
+      const params = new URLSearchParams({ page, limit: 50 });
+      if (auditFilters.user_id) params.append('user_id', auditFilters.user_id);
+      if (auditFilters.start) params.append('start', auditFilters.start);
+      if (auditFilters.end) params.append('end', auditFilters.end);
+      if (auditFilters.action) params.append('action', auditFilters.action);
+
+      const response = await api.get(`/admin/audit-logs?${params}`);
+      setAuditLogs(response.data.logs);
+      setAuditPagination({ page: response.data.page, totalPages: response.data.totalPages, total: response.data.total });
+      if (response.data.availableActions) setAuditAvailableActions(response.data.availableActions);
+    } catch (error) {
+      console.error('Audit logs load error:', error);
+    } finally {
+      setAuditLoading(false);
+    }
+  };
+
+  const handleAuditExport = async (format = 'csv') => {
+    if (!auditFilters.start || !auditFilters.end) {
+      alert('Dışa aktarma için başlangıç ve bitiş tarihi zorunludur.');
+      return;
+    }
+    setAuditExporting(true);
+    try {
+      const params = new URLSearchParams({ start: auditFilters.start, end: auditFilters.end, format });
+      if (auditFilters.user_id) params.append('user_id', auditFilters.user_id);
+      if (auditFilters.action) params.append('action', auditFilters.action);
+
+      const response = await api.get(`/admin/audit-logs/export?${params}`, { responseType: 'blob' });
+      const ext = format === 'json' ? 'json' : 'csv';
+      const url = window.URL.createObjectURL(new Blob([response.data]));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `denetim-loglari-${auditFilters.start}-${auditFilters.end}.${ext}`;
+      a.click();
+      window.URL.revokeObjectURL(url);
+    } catch (error) {
+      alert('Dışa aktarma başarısız: ' + (error.response?.data?.error || error.message));
+    } finally {
+      setAuditExporting(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeSection === 'audit-logs') loadAuditLogs();
+  }, [activeSection]);
 
   return (
     <>
@@ -597,6 +668,12 @@ const AdminDashboard = () => {
               >
                 👥 Kullanıcılar
               </button>
+              <button
+                className={`list-group-item list-group-item-action ${activeSection === 'audit-logs' ? 'active' : ''}`}
+                onClick={() => setActiveSection('audit-logs')}
+              >
+                📋 Denetim Logları
+              </button>
             </div>
           </div>
 
@@ -700,6 +777,110 @@ const AdminDashboard = () => {
                       </tbody>
                     </table>
                   </div>
+                )}
+              </div>
+            )}
+
+            {activeSection === 'audit-logs' && (
+              <div>
+                <h4 className="mb-3">📋 Denetim Logları</h4>
+
+                {/* Filtreler */}
+                <div className="card mb-3">
+                  <div className="card-body">
+                    <div className="row g-2 align-items-end">
+                      <div className="col-md-3">
+                        <label className="form-label">Kullanıcı</label>
+                        <select className="form-select form-select-sm" value={auditFilters.user_id} onChange={e => setAuditFilters(f => ({...f, user_id: e.target.value}))}>
+                          <option value="">Tümü</option>
+                          {users.map(u => <option key={u.id} value={u.id}>{u.full_name || u.email} ({u.user_number})</option>)}
+                        </select>
+                      </div>
+                      <div className="col-md-2">
+                        <label className="form-label">Başlangıç</label>
+                        <input type="date" className="form-control form-control-sm" value={auditFilters.start} onChange={e => setAuditFilters(f => ({...f, start: e.target.value}))} />
+                      </div>
+                      <div className="col-md-2">
+                        <label className="form-label">Bitiş</label>
+                        <input type="date" className="form-control form-control-sm" value={auditFilters.end} onChange={e => setAuditFilters(f => ({...f, end: e.target.value}))} />
+                      </div>
+                      <div className="col-md-2">
+                        <label className="form-label">İşlem Tipi</label>
+                        <select className="form-select form-select-sm" value={auditFilters.action} onChange={e => setAuditFilters(f => ({...f, action: e.target.value}))}>
+                          <option value="">Tümü</option>
+                          {auditAvailableActions.map(a => <option key={a} value={a}>{ACTION_LABELS[a] || a}</option>)}
+                        </select>
+                      </div>
+                      <div className="col-md-3 d-flex gap-1">
+                        <button className="btn btn-primary btn-sm" onClick={() => loadAuditLogs(1)}>🔍 Filtrele</button>
+                        <button className="btn btn-outline-success btn-sm" onClick={() => handleAuditExport('csv')} disabled={auditExporting}>📥 CSV</button>
+                        <button className="btn btn-outline-info btn-sm" onClick={() => handleAuditExport('json')} disabled={auditExporting}>📥 JSON</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Toplam kayıt */}
+                <p className="text-muted small mb-2">Toplam {auditPagination.total} kayıt</p>
+
+                {/* Tablo */}
+                {auditLoading ? (
+                  <div className="text-center py-4"><div className="spinner-border" role="status"><span className="visually-hidden">Yükleniyor...</span></div></div>
+                ) : (
+                  <div className="table-responsive">
+                    <table className="table table-striped table-hover table-sm">
+                      <thead>
+                        <tr>
+                          <th>Tarih</th>
+                          <th>Kullanıcı</th>
+                          <th>İşlem</th>
+                          <th>Kaynak</th>
+                          <th>IP</th>
+                          <th>Detay</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {auditLogs.length === 0 ? (
+                          <tr><td colSpan="6" className="text-center text-muted py-3">Kayıt bulunamadı</td></tr>
+                        ) : auditLogs.map(log => (
+                          <tr key={log.id}>
+                            <td className="text-nowrap" style={{fontSize: '0.85rem'}}>{new Date(log.created_at).toLocaleString('tr-TR')}</td>
+                            <td>{log.user_name || '-'} <small className="text-muted">({log.user_number || '?'})</small></td>
+                            <td><span className="badge bg-secondary">{ACTION_LABELS[log.action] || log.action}</span></td>
+                            <td>{log.resource_type ? `${log.resource_type}${log.resource_id ? `:${log.resource_id}` : ''}` : '-'}</td>
+                            <td style={{fontSize: '0.8rem'}}>{log.ip_address || '-'}</td>
+                            <td style={{fontSize: '0.8rem', maxWidth: '200px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'}} title={log.details ? JSON.stringify(log.details) : ''}>
+                              {log.details ? JSON.stringify(log.details).substring(0, 60) : '-'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {/* Pagination */}
+                {auditPagination.totalPages > 1 && (
+                  <nav className="d-flex justify-content-center">
+                    <ul className="pagination pagination-sm">
+                      <li className={`page-item ${auditPagination.page <= 1 ? 'disabled' : ''}`}>
+                        <button className="page-link" onClick={() => loadAuditLogs(auditPagination.page - 1)}>‹</button>
+                      </li>
+                      {Array.from({ length: Math.min(5, auditPagination.totalPages) }, (_, i) => {
+                        const startPage = Math.max(1, Math.min(auditPagination.page - 2, auditPagination.totalPages - 4));
+                        const p = startPage + i;
+                        if (p > auditPagination.totalPages) return null;
+                        return (
+                          <li key={p} className={`page-item ${p === auditPagination.page ? 'active' : ''}`}>
+                            <button className="page-link" onClick={() => loadAuditLogs(p)}>{p}</button>
+                          </li>
+                        );
+                      })}
+                      <li className={`page-item ${auditPagination.page >= auditPagination.totalPages ? 'disabled' : ''}`}>
+                        <button className="page-link" onClick={() => loadAuditLogs(auditPagination.page + 1)}>›</button>
+                      </li>
+                    </ul>
+                  </nav>
                 )}
               </div>
             )}

@@ -1,6 +1,7 @@
-import React from 'react';
-import { ArrowLeft } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { ArrowLeft, Download, FileText, Users, MessageSquare, ChevronLeft, ChevronRight, Search } from 'lucide-react';
 import SessionsPanel from './SessionsPanel';
+import api from '../../../config/api';
 
 const GeneralSettings = ({ appSettings, onThemeChange, onFontSizeChange, onLanguageChange }) => (
   <div className="space-y-6">
@@ -443,6 +444,252 @@ const SecuritySettings = ({ passwordData, setPasswordData, handlePasswordChange,
   </div>
 );
 
+// ─── Veri Yönetimi ──────────────────────────────────────────────────────
+
+const ACTION_LABELS = {
+  LOGIN_SUCCESS: 'Giriş yapıldı',
+  LOGIN_FAILED: 'Başarısız giriş',
+  LOGOUT: 'Çıkış yapıldı',
+  LOGOUT_ALL: 'Tüm oturumlar kapatıldı',
+  SESSION_REVOKED: 'Oturum sonlandırıldı',
+  PASSWORD_CHANGED: 'Şifre değiştirildi',
+  PROFILE_UPDATED: 'Profil güncellendi',
+  SETTINGS_CHANGED: 'Ayarlar değiştirildi',
+  FILE_DOWNLOADED: 'Dosya indirildi',
+  CHAT_DELETED: 'Sohbet silindi',
+  DATA_EXPORTED: 'Veri dışa aktarıldı',
+  AUDIT_LOG_EXPORTED: 'İşlem geçmişi indirildi',
+  CONTACT_BLOCKED: 'Kişi engellendi',
+};
+
+const DataManagementSettings = () => {
+  const [exportLoading, setExportLoading] = useState(false);
+  const [exportSuccess, setExportSuccess] = useState('');
+  const [logs, setLogs] = useState([]);
+  const [logsLoading, setLogsLoading] = useState(false);
+  const [pagination, setPagination] = useState({ page: 1, total: 0, totalPages: 0 });
+  const [filters, setFilters] = useState({
+    start: '',
+    end: '',
+    action: '',
+  });
+
+  const fetchLogs = useCallback(async (page = 1) => {
+    setLogsLoading(true);
+    try {
+      const params = new URLSearchParams({ page: String(page) });
+      if (filters.start) params.append('start', new Date(filters.start).toISOString());
+      if (filters.end) params.append('end', new Date(filters.end + 'T23:59:59').toISOString());
+      if (filters.action) params.append('action', filters.action);
+
+      const response = await api.get(`/user/audit-logs?${params}`);
+      setLogs(response.data.logs);
+      setPagination(response.data.pagination);
+    } catch (error) {
+      console.error('Audit log hatası:', error.message);
+    } finally {
+      setLogsLoading(false);
+    }
+  }, [filters]);
+
+  useEffect(() => {
+    fetchLogs(1);
+  }, [fetchLogs]);
+
+  const handleDataExport = async () => {
+    setExportLoading(true);
+    setExportSuccess('');
+    try {
+      const response = await api.get('/user/data-export', { responseType: 'blob' });
+      const url = window.URL.createObjectURL(new Blob([response.data]));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `kodbox-verilerim-${Date.now()}.json`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+      setExportSuccess('Verileriniz başarıyla indirildi');
+      setTimeout(() => setExportSuccess(''), 3000);
+    } catch (error) {
+      console.error('Veri export hatası:', error.message);
+    } finally {
+      setExportLoading(false);
+    }
+  };
+
+  const handleLogExport = async () => {
+    try {
+      const params = new URLSearchParams();
+      if (filters.start) params.append('start', new Date(filters.start).toISOString());
+      if (filters.end) params.append('end', new Date(filters.end + 'T23:59:59').toISOString());
+
+      const response = await api.get(`/user/audit-logs/export?${params}`, { responseType: 'blob' });
+      const url = window.URL.createObjectURL(new Blob([response.data]));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `islem-gecmisi-${Date.now()}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (error) {
+      console.error('Log export hatası:', error.message);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Veri Dışa Aktarma */}
+      <div className="space-y-3">
+        <h3 className="text-sm font-semibold text-gray-700 dark:text-d-muted">Verilerimi İndir</h3>
+        <div className="p-4 bg-gray-50 dark:bg-d-search rounded-lg space-y-3">
+          <p className="text-sm text-gray-600 dark:text-d-muted">
+            KVKK kapsamında tüm kişisel verilerinizi JSON formatında indirebilirsiniz. 
+            Bu dosya profil bilgileri, kişi listesi, mesaj geçmişi ve dosya listesini içerir.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <button
+              onClick={handleDataExport}
+              disabled={exportLoading}
+              className="flex items-center gap-2 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {exportLoading ? (
+                <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white" />
+              ) : (
+                <Download className="w-4 h-4" />
+              )}
+              {exportLoading ? 'Hazırlanıyor...' : 'Tüm Verilerimi İndir'}
+            </button>
+          </div>
+          {exportSuccess && (
+            <div className="bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-700/50 text-green-700 dark:text-green-400 px-3 py-2 rounded-lg text-sm">
+              ✅ {exportSuccess}
+            </div>
+          )}
+          <div className="flex flex-wrap gap-4 text-xs text-gray-500 dark:text-d-muted mt-1">
+            <span className="flex items-center gap-1"><Users className="w-3 h-3" /> Kişiler</span>
+            <span className="flex items-center gap-1"><MessageSquare className="w-3 h-3" /> Mesajlar (son 10.000)</span>
+            <span className="flex items-center gap-1"><FileText className="w-3 h-3" /> Dosya listesi</span>
+          </div>
+        </div>
+      </div>
+
+      {/* İşlem Geçmişi */}
+      <div className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-semibold text-gray-700 dark:text-d-muted">İşlem Geçmişi</h3>
+          <button
+            onClick={handleLogExport}
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/20 hover:bg-emerald-100 dark:hover:bg-emerald-900/30 rounded-lg transition-colors"
+          >
+            <Download className="w-3 h-3" />
+            CSV İndir
+          </button>
+        </div>
+
+        {/* Filtreler */}
+        <div className="flex flex-wrap gap-2">
+          <input
+            type="date"
+            value={filters.start}
+            onChange={(e) => setFilters(f => ({ ...f, start: e.target.value }))}
+            className="px-3 py-1.5 text-sm border border-gray-300 dark:border-d-border rounded-lg bg-white dark:bg-d-search text-gray-900 dark:text-d-text"
+            placeholder="Başlangıç"
+          />
+          <input
+            type="date"
+            value={filters.end}
+            onChange={(e) => setFilters(f => ({ ...f, end: e.target.value }))}
+            className="px-3 py-1.5 text-sm border border-gray-300 dark:border-d-border rounded-lg bg-white dark:bg-d-search text-gray-900 dark:text-d-text"
+            placeholder="Bitiş"
+          />
+          <select
+            value={filters.action}
+            onChange={(e) => setFilters(f => ({ ...f, action: e.target.value }))}
+            className="px-3 py-1.5 text-sm border border-gray-300 dark:border-d-border rounded-lg bg-white dark:bg-d-search text-gray-900 dark:text-d-text"
+          >
+            <option value="">Tüm İşlemler</option>
+            {Object.entries(ACTION_LABELS).map(([key, label]) => (
+              <option key={key} value={key}>{label}</option>
+            ))}
+          </select>
+        </div>
+
+        {/* Log Tablosu */}
+        <div className="border border-gray-200 dark:border-d-border rounded-lg overflow-hidden">
+          {logsLoading ? (
+            <div className="flex items-center justify-center py-12">
+              <div className="animate-spin rounded-full h-6 w-6 border-b-2 border-emerald-600" />
+            </div>
+          ) : logs.length === 0 ? (
+            <div className="text-center py-12 text-gray-500 dark:text-d-muted">
+              <Search className="w-8 h-8 mx-auto mb-2 opacity-50" />
+              <p className="text-sm">İşlem kaydı bulunamadı</p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="min-w-full text-sm">
+                <thead className="bg-gray-50 dark:bg-d-search">
+                  <tr>
+                    <th className="px-4 py-2.5 text-left font-semibold text-gray-700 dark:text-d-muted">Tarih</th>
+                    <th className="px-4 py-2.5 text-left font-semibold text-gray-700 dark:text-d-muted">İşlem</th>
+                    <th className="px-4 py-2.5 text-left font-semibold text-gray-700 dark:text-d-muted hidden sm:table-cell">IP Adresi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100 dark:divide-d-border">
+                  {logs.map(log => (
+                    <tr key={log.id} className="hover:bg-gray-50 dark:hover:bg-d-search/50">
+                      <td className="px-4 py-2.5 text-gray-600 dark:text-d-muted whitespace-nowrap">
+                        {new Date(log.created_at).toLocaleString('tr-TR', { 
+                          day: '2-digit', month: '2-digit', year: 'numeric',
+                          hour: '2-digit', minute: '2-digit'
+                        })}
+                      </td>
+                      <td className="px-4 py-2.5 text-gray-900 dark:text-d-text">
+                        {ACTION_LABELS[log.action] || log.action}
+                      </td>
+                      <td className="px-4 py-2.5 text-gray-500 dark:text-d-muted font-mono text-xs hidden sm:table-cell">
+                        {log.ip_address || '-'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+
+        {/* Sayfalama */}
+        {pagination.totalPages > 1 && (
+          <div className="flex items-center justify-between text-sm text-gray-500 dark:text-d-muted">
+            <span>{pagination.total} kayıt</span>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => fetchLogs(pagination.page - 1)}
+                disabled={pagination.page <= 1}
+                className="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-d-search disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <span className="text-gray-900 dark:text-d-text font-medium">
+                {pagination.page} / {pagination.totalPages}
+              </span>
+              <button
+                onClick={() => fetchLogs(pagination.page + 1)}
+                disabled={pagination.page >= pagination.totalPages}
+                className="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-d-search disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
 const SettingDetail = ({ 
   selectedCategory, 
   setSelectedCategory,
@@ -480,6 +727,7 @@ const SettingDetail = ({
     notifications: 'Bildirimler',
     security: 'Güvenlik',
     sessions: 'Aktif Oturumlar',
+    'data-management': 'Veri Yönetimi',
   };
 
   const renderContent = () => {
@@ -529,6 +777,8 @@ const SettingDetail = ({
         />;
       case 'sessions':
         return <SessionsPanel />;
+      case 'data-management':
+        return <DataManagementSettings />;
       default:
         return (
           <div className="flex items-center justify-center h-full">

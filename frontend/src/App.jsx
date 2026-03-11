@@ -4,6 +4,7 @@ import { SocketProvider } from './context/SocketContext';
 import ProtectedRoute from './components/ProtectedRoute';
 import Login from './pages/Login';
 import TestLogin from './pages/TestLogin';
+import KvkkAydinlatma from './pages/KvkkAydinlatma';
 import AdminDashboard from './pages/admin/AdminDashboard';
 import UserDashboard from './pages/user/UserDashboard';
 import Profile from './pages/user/Profile';
@@ -17,6 +18,7 @@ function App() {
           <Routes>
             <Route path="/" element={<Login />} />
             <Route path="/test" element={<TestLogin />} />
+            <Route path="/kvkk-aydinlatma" element={<KvkkAydinlatma />} />
           
           <Route 
             path="/admin/dashboard" 
