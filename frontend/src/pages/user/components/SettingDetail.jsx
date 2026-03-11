@@ -647,12 +647,12 @@ const DataManagementSettings = () => {
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="min-w-full text-sm">
+              <table className="min-w-[500px] w-full text-sm">
                 <thead className="bg-gray-50 dark:bg-d-search">
                   <tr>
                     <th className="px-4 py-2.5 text-left font-semibold text-gray-700 dark:text-d-muted">Tarih</th>
                     <th className="px-4 py-2.5 text-left font-semibold text-gray-700 dark:text-d-muted">İşlem</th>
-                    <th className="px-4 py-2.5 text-left font-semibold text-gray-700 dark:text-d-muted hidden sm:table-cell">IP Adresi</th>
+                    <th className="px-4 py-2.5 text-left font-semibold text-gray-700 dark:text-d-muted">IP Adresi</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100 dark:divide-d-border">
@@ -667,7 +667,7 @@ const DataManagementSettings = () => {
                       <td className="px-4 py-2.5 text-gray-900 dark:text-d-text">
                         {ACTION_LABELS[log.action] || log.action}
                       </td>
-                      <td className="px-4 py-2.5 text-gray-500 dark:text-d-muted font-mono text-xs hidden sm:table-cell">
+                      <td className="px-4 py-2.5 text-gray-500 dark:text-d-muted font-mono text-xs">
                         {log.ip_address || '-'}
                       </td>
                     </tr>
