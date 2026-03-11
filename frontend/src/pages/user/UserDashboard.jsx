@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { MessageCircle, Archive, Settings } from 'lucide-react';
+import { MessageCircle, Archive, Settings, ArrowLeft } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useSocket } from '../../context/SocketContext';
 import api, { BASE_API_URL } from '../../config/api';
@@ -1196,11 +1196,32 @@ const UserDashboard = () => {
             </div>
           )}
 
-          {/* Main Chat Area */}
-          {viewMode !== 'settings' && (
+          {/* Main Chat Area or Settings Wide Panel */}
+          {(viewMode !== 'settings' || selectedCategory === 'data-management') && (
             <div className={`${isMobile && mobileView !== 'chat' ? 'hidden' : 'flex'} flex-1 relative overflow-hidden`}>
               <main className="flex-1 flex flex-col bg-gray-50 dark:bg-d-panel relative overflow-hidden">
-                {!selectedSession ? (
+                {/* Veri Yönetimi — Geniş Panel */}
+                {viewMode === 'settings' && selectedCategory === 'data-management' ? (
+                  <div className="absolute inset-0 overflow-y-auto bg-white dark:bg-d-panel">
+                    <div className="max-w-4xl mx-auto p-6 sm:p-8">
+                      <div className="flex items-center gap-3 mb-6 pb-4 border-b border-gray-200 dark:border-d-border">
+                        <button
+                          onClick={() => setSelectedCategory(null)}
+                          className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-d-search transition-colors"
+                        >
+                          <ArrowLeft className="w-5 h-5 text-gray-600 dark:text-d-muted" />
+                        </button>
+                        <h2 className="text-xl font-bold text-gray-900 dark:text-d-text">Veri Yönetimi</h2>
+                      </div>
+                      <SettingDetail
+                        selectedCategory="data-management"
+                        setSelectedCategory={setSelectedCategory}
+                        user={user}
+                        wideMode={true}
+                      />
+                    </div>
+                  </div>
+                ) : !selectedSession ? (
                 <div className="absolute inset-0 flex flex-col items-center justify-center p-8 text-center bg-gradient-to-br from-gray-50 to-gray-100 dark:from-d-panel dark:to-d-main">
                   <div className="max-w-md flex flex-col items-center animate-fadeIn">
                     <div className="w-80 h-64 mb-10 relative">

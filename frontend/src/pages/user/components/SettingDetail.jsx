@@ -718,6 +718,7 @@ const SettingDetail = ({
   onMuteArchivedChange,
   people,
   onShowBlockedList,
+  wideMode,
 }) => {
   const categoryTitles = {
     general: 'Genel',
@@ -778,6 +779,14 @@ const SettingDetail = ({
       case 'sessions':
         return <SessionsPanel />;
       case 'data-management':
+        if (!wideMode) {
+          return (
+            <div className="flex flex-col items-center justify-center h-64 text-center">
+              <div className="text-4xl mb-3">📊</div>
+              <p className="text-gray-600 dark:text-d-muted text-sm">Veri Yönetimi sağ panelde görüntüleniyor</p>
+            </div>
+          );
+        }
         return <DataManagementSettings />;
       default:
         return (
@@ -791,6 +800,11 @@ const SettingDetail = ({
         );
     }
   };
+
+  // wideMode: sağ panelde geniş render (UserDashboard'dan çağrılır)
+  if (wideMode) {
+    return renderContent();
+  }
 
   return (
     <section className="flex-1 flex flex-col h-full">
