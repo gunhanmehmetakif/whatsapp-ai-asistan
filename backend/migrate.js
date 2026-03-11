@@ -58,6 +58,8 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS connection_type VARCHAR(20) DEFAULT '
 ALTER TABLE users ADD COLUMN IF NOT EXISTS is_first_login BOOLEAN DEFAULT true;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMP;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS encryption_key TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS failed_login_attempts INTEGER DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS locked_until TIMESTAMP;
 `,
 
 // ═══════════════════════════════════════════════════════════════════════════

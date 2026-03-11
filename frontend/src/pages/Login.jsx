@@ -16,6 +16,7 @@ const Login = () => {
   const [forgotPasswordData, setForgotPasswordData] = useState('');
   const [forgotPasswordLoading, setForgotPasswordLoading] = useState(false);
   const [forgotPasswordMessage, setForgotPasswordMessage] = useState('');
+  const [lockoutSeconds, setLockoutSeconds] = useState(0);
 
   const navigate = useNavigate();
   const { login, user, loading: authLoading } = useAuth();
@@ -30,6 +31,21 @@ const Login = () => {
       }
     }
   }, [user, authLoading, navigate]);
+
+  // Geri sayım sayacı
+  useEffect(() => {
+    if (lockoutSeconds <= 0) return;
+    const timer = setInterval(() => {
+      setLockoutSeconds(prev => {
+        if (prev <= 1) {
+          setError('');
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [lockoutSeconds]);
 
   const handleChange = (e) => {
     const { name, value } = e.target;
@@ -87,9 +103,14 @@ const Login = () => {
       }
     } catch (err) {
       console.error('Login error:', err);
-      console.error('Login hata URL:', err.config?.url, '| baseURL:', err.config?.baseURL);
-      const errorMessage = err.response?.data?.error || err.message || 'Giriş başarısız. Lütfen tekrar deneyin.';
-      setError(errorMessage + ' | API: ' + (err.config?.baseURL || 'bilinmiyor'));
+      // Hesap kilitlendi (429)
+      if (err.response?.status === 429 && err.response?.data?.remainingSeconds) {
+        setLockoutSeconds(err.response.data.remainingSeconds);
+        setError(err.response.data.error);
+      } else {
+        const errorMessage = err.response?.data?.error || err.message || 'Giriş başarısız. Lütfen tekrar deneyin.';
+        setError(errorMessage);
+      }
     } finally {
       setLoading(false);
     }
@@ -246,14 +267,26 @@ const Login = () => {
                 </div>
 
                 {error && (
-                  <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-400 px-4 py-3 rounded-lg text-sm">
-                    <strong className="font-semibold">❌ Hata:</strong> {error}
+                  <div className={`${lockoutSeconds > 0 ? 'bg-amber-50 dark:bg-amber-900/20 border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-400' : 'bg-red-50 dark:bg-red-900/20 border-red-200 dark:border-red-800 text-red-700 dark:text-red-400'} border px-4 py-3 rounded-lg text-sm`}>
+                    {lockoutSeconds > 0 ? (
+                      <div className="flex items-center gap-3">
+                        <div className="flex-shrink-0 w-10 h-10 rounded-full bg-amber-100 dark:bg-amber-900/30 flex items-center justify-center">
+                          <span className="text-lg font-bold text-amber-600 dark:text-amber-400">{lockoutSeconds}</span>
+                        </div>
+                        <div>
+                          <p className="font-semibold">⛔ Hesap geçici olarak kilitlendi</p>
+                          <p className="text-xs mt-0.5 opacity-80">{lockoutSeconds} saniye sonra tekrar deneyebilirsiniz</p>
+                        </div>
+                      </div>
+                    ) : (
+                      <><strong className="font-semibold">❌ Hata:</strong> {error}</>
+                    )}
                   </div>
                 )}
 
                 <button
                   type="submit"
-                  disabled={loading || formData.userNumber.length !== 6}
+                  disabled={loading || formData.userNumber.length !== 6 || lockoutSeconds > 0}
                   className="w-full h-12 sm:h-14 bg-[#19b319] text-white font-bold rounded-lg hover:bg-[#19b319]/90 active:scale-[0.98] transition-all shadow-lg shadow-[#19b319]/20 disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100"
                 >
                   {loading ? (

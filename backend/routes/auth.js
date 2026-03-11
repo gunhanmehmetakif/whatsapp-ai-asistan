@@ -156,6 +156,7 @@ router.post('/login', [
     }
 
     const { userNumber, password } = req.body;
+    const ip = (req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim();
 
     // Kullanıcı kontrolü
     const result = await pool.query(
@@ -164,24 +165,61 @@ router.post('/login', [
     );
 
     if (result.rows.length === 0) {
-      const ip = (req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim();
       await logAudit({ action: ACTIONS.LOGIN_FAILED, details: { userNumber, reason: 'user_not_found' }, ipAddress: ip, userAgent: req.headers['user-agent'] });
       return res.status(401).json({ error: 'Kullanıcı numarası veya şifre hatalı' });
     }
 
     const user = result.rows[0];
 
+    // Hesap kilit kontrolü
+    if (user.locked_until && new Date(user.locked_until) > new Date()) {
+      const remainingMs = new Date(user.locked_until) - new Date();
+      const remainingSec = Math.ceil(remainingMs / 1000);
+      await logAudit({ userId: user.id, action: ACTIONS.LOGIN_FAILED, details: { reason: 'account_locked' }, ipAddress: ip, userAgent: req.headers['user-agent'] });
+      return res.status(429).json({ 
+        error: 'Çok fazla başarısız deneme. Lütfen bekleyin.',
+        lockedUntil: user.locked_until,
+        remainingSeconds: remainingSec
+      });
+    }
+
     // Şifre kontrolü
     const validPassword = await bcrypt.compare(password, user.password);
     if (!validPassword) {
-      const ip = (req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim();
-      await logAudit({ userId: user.id, action: ACTIONS.LOGIN_FAILED, details: { reason: 'wrong_password' }, ipAddress: ip, userAgent: req.headers['user-agent'] });
-      return res.status(401).json({ error: 'Kullanıcı numarası veya şifre hatalı' });
+      const attempts = (user.failed_login_attempts || 0) + 1;
+      const MAX_ATTEMPTS = 5;
+      const LOCK_DURATION_MS = 60 * 1000; // 1 dakika
+
+      if (attempts >= MAX_ATTEMPTS) {
+        // Hesabı kilitle
+        const lockUntil = new Date(Date.now() + LOCK_DURATION_MS);
+        await pool.query(
+          'UPDATE users SET failed_login_attempts = $1, locked_until = $2 WHERE id = $3',
+          [attempts, lockUntil, user.id]
+        );
+        await logAudit({ userId: user.id, action: ACTIONS.LOGIN_FAILED, details: { reason: 'account_locked_after_max_attempts', attempts }, ipAddress: ip, userAgent: req.headers['user-agent'] });
+        return res.status(429).json({ 
+          error: 'Çok fazla başarısız deneme. Hesabınız geçici olarak kilitlendi.',
+          lockedUntil: lockUntil.toISOString(),
+          remainingSeconds: Math.ceil(LOCK_DURATION_MS / 1000)
+        });
+      } else {
+        // Deneme sayısını artır
+        await pool.query(
+          'UPDATE users SET failed_login_attempts = $1 WHERE id = $2',
+          [attempts, user.id]
+        );
+        await logAudit({ userId: user.id, action: ACTIONS.LOGIN_FAILED, details: { reason: 'wrong_password', attempts, remaining: MAX_ATTEMPTS - attempts }, ipAddress: ip, userAgent: req.headers['user-agent'] });
+        const remaining = MAX_ATTEMPTS - attempts;
+        return res.status(401).json({ 
+          error: `Kullanıcı numarası veya şifre hatalı. ${remaining} deneme hakkınız kaldı.`
+        });
+      }
     }
 
-    // Son giriş zamanını güncelle
+    // Başarılı giriş → kilit ve sayacı sıfırla, son giriş güncelle
     await pool.query(
-      'UPDATE users SET last_login = CURRENT_TIMESTAMP WHERE id = $1',
+      'UPDATE users SET last_login = CURRENT_TIMESTAMP, failed_login_attempts = 0, locked_until = NULL WHERE id = $1',
       [user.id]
     );
 
@@ -192,7 +230,6 @@ router.post('/login', [
     const token = createAccessToken(user, sessionId);
 
     // Audit log: başarılı giriş
-    const ip = (req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim();
     await logAudit({ userId: user.id, sessionId, action: ACTIONS.LOGIN_SUCCESS, resourceType: 'user', resourceId: String(user.id), details: { role: user.role }, ipAddress: ip, userAgent: req.headers['user-agent'] });
 
     res.json({
@@ -338,12 +375,14 @@ router.post('/forgot-password', [
     const tempPassword = generateTemporaryPassword();
     const hashedPassword = await bcrypt.hash(tempPassword, 10);
 
-    // Şifreyi güncelle
+    // Şifreyi güncelle + kilidi kaldır
     await pool.query(
       `UPDATE users 
        SET password = $1, 
            is_first_login = true,
            password_changed_at = NULL,
+           failed_login_attempts = 0,
+           locked_until = NULL,
            updated_at = CURRENT_TIMESTAMP 
        WHERE id = $2`,
       [hashedPassword, user.id]
