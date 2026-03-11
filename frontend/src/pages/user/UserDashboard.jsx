@@ -1124,6 +1124,7 @@ const UserDashboard = () => {
                   selectedCategory={selectedCategory}
                   setSelectedCategory={setSelectedCategory}
                   user={user}
+                  isMobile={isMobile}
                   profileData={settings.profileData}
                   setProfileData={settings.setProfileData}
                   handleProfileUpdate={settings.handleProfileUpdate}
