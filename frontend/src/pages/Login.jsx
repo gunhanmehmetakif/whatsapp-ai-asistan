@@ -270,12 +270,14 @@ const Login = () => {
                   <div className={`${lockoutSeconds > 0 ? 'bg-amber-50 dark:bg-amber-900/20 border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-400' : 'bg-red-50 dark:bg-red-900/20 border-red-200 dark:border-red-800 text-red-700 dark:text-red-400'} border px-4 py-3 rounded-lg text-sm`}>
                     {lockoutSeconds > 0 ? (
                       <div className="flex items-center gap-3">
-                        <div className="flex-shrink-0 w-10 h-10 rounded-full bg-amber-100 dark:bg-amber-900/30 flex items-center justify-center">
-                          <span className="text-lg font-bold text-amber-600 dark:text-amber-400">{lockoutSeconds}</span>
+                        <div className="flex-shrink-0 w-12 h-10 rounded-full bg-amber-100 dark:bg-amber-900/30 flex items-center justify-center">
+                          <span className="text-base font-bold text-amber-600 dark:text-amber-400 tabular-nums">
+                            {Math.floor(lockoutSeconds / 60)}:{String(lockoutSeconds % 60).padStart(2, '0')}
+                          </span>
                         </div>
                         <div>
                           <p className="font-semibold">⛔ Hesap geçici olarak kilitlendi</p>
-                          <p className="text-xs mt-0.5 opacity-80">{lockoutSeconds} saniye sonra tekrar deneyebilirsiniz</p>
+                          <p className="text-xs mt-0.5 opacity-80">{Math.floor(lockoutSeconds / 60)} dk {lockoutSeconds % 60} sn sonra tekrar deneyebilirsiniz</p>
                         </div>
                       </div>
                     ) : (
