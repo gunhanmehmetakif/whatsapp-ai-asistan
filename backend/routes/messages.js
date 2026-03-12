@@ -2074,6 +2074,9 @@ router.delete('/clear/:session_id', verifyToken, async (req, res) => {
       [session_id]
     );
 
+    // Audit log: sohbet temizlendi
+    await logFromRequest(req, ACTIONS.CHAT_DELETED, 'chat', session_id, { cleared: true, deleted_messages: deletedMessages.rowCount });
+
     res.json({
       success: true,
       message: 'Sohbet temizlendi',

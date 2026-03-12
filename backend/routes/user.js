@@ -184,7 +184,7 @@ router.get('/data-export', async (req, res) => {
 
     // 3. Mesajlar (son 10.000 — büyük export'lar için sınır)
     const chatResult = await pool.query(
-      `SELECT c.id, c.person_id, c.direction, c.mesaj_turu, c.mesaj, c.mesaj_durumu, c.zaman
+      `SELECT c.id, c.person_id, c.direction, c.mesaj_turu, c.mesaj, c.mesaj_durumu, c.sender_ip, c.zaman
        FROM "${userId}_chat" c
        ORDER BY c.zaman DESC LIMIT 10000`
     );
