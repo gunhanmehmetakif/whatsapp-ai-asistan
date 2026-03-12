@@ -612,10 +612,10 @@ router.post('/send-template', verifyToken, [
 
     // Mesajı DB'ye kaydet
     const chatResult = await pool.query(
-      `INSERT INTO "${userId}_chat" (person_id, direction, mesaj_turu, mesaj, mesaj_durumu, zaman)
-       VALUES ($1, 'out', 'template', $2, NULL, NOW())
+      `INSERT INTO "${userId}_chat" (person_id, direction, mesaj_turu, mesaj, mesaj_durumu, sender_ip, zaman)
+       VALUES ($1, 'out', 'template', $2, NULL, $3, NOW())
        RETURNING *`,
-      [personId, encMesaj]
+      [personId, encMesaj, (req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim()]
     );
     const newMessage = chatResult.rows[0];
 
@@ -800,10 +800,10 @@ router.post('/send', verifyToken, [
     const encSnapshot = repliedToSnapshot ? encryptJSON(repliedToSnapshot, dek) : null;
 
     const chatResult = await pool.query(
-      `INSERT INTO "${userId}_chat" (person_id, direction, mesaj_turu, mesaj, mesaj_durumu, replied_to_id, replied_to_snapshot, zaman)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+      `INSERT INTO "${userId}_chat" (person_id, direction, mesaj_turu, mesaj, mesaj_durumu, replied_to_id, replied_to_snapshot, sender_ip, zaman)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
        RETURNING *`,
-      [personId, 'out', mesaj_formatı, encMesaj, null, repliedToId, encSnapshot]
+      [personId, 'out', mesaj_formatı, encMesaj, null, repliedToId, encSnapshot, (req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim()]
     );
 
     const newMessage = chatResult.rows[0];

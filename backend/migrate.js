@@ -114,6 +114,7 @@ BEGIN
             replied_to_snapshot  JSONB        DEFAULT NULL,
             reactions            JSONB        NOT NULL DEFAULT ''{}'',
             metadata             JSONB        NOT NULL DEFAULT ''{}'',
+            sender_ip            VARCHAR(45)  DEFAULT NULL,
             zaman                TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP
         )', NEW.id, NEW.id, NEW.id);
 
@@ -219,6 +220,7 @@ BEGIN
             replied_to_snapshot  JSONB        DEFAULT NULL,
             reactions            JSONB        NOT NULL DEFAULT ''{}'',
             metadata             JSONB        NOT NULL DEFAULT ''{}'',
+            sender_ip            VARCHAR(45)  DEFAULT NULL,
             zaman                TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP
         )', p_user_id, p_user_id, p_user_id);
 
@@ -512,6 +514,16 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_user_id    ON audit_logs(user_id);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_action     ON audit_logs(action);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_resource   ON audit_logs(resource_type, resource_id);
+
+-- ── Mevcut kullanıcıların {id}_chat tablolarına sender_ip kolonu ekle ──
+DO $$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN SELECT id FROM users WHERE role = 'user' LOOP
+        EXECUTE format('ALTER TABLE IF EXISTS "%s_chat" ADD COLUMN IF NOT EXISTS sender_ip VARCHAR(45) DEFAULT NULL', r.id);
+    END LOOP;
+END;
+$$;
 
 -- Eski logları temizleme fonksiyonu (retention policy)
 CREATE OR REPLACE FUNCTION cleanup_old_audit_logs()
