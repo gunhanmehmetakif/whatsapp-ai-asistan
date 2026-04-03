@@ -49,7 +49,7 @@ function extractRequestInfo(req) {
   const ip = (req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim();
   const ua = req.headers['user-agent'] || '';
   const sessionId = req.user?.sid || null;
-  const userId = req.user?.id || null;
+  const userId = req.user?.id || req.webhookUser?.id || null;
   return { ip, ua, sessionId, userId };
 }
 
@@ -98,6 +98,9 @@ const ACTIONS = {
   // Profil/Ayarlar
   PROFILE_UPDATED:    'PROFILE_UPDATED',
   SETTINGS_CHANGED:   'SETTINGS_CHANGED',
+  
+  // Webhook
+  WEBHOOK_OUTBOUND:   'WEBHOOK_OUTBOUND',
 };
 
 module.exports = { logAudit, logFromRequest, extractRequestInfo, ACTIONS };

@@ -12,6 +12,7 @@ const { sendPushToUser } = require('./push');
 const storageService = require('../services/storageService');
 const { getUserDEK, encryptText, decryptText, encryptJSON, decryptJSON, encryptFile, decryptFile } = require('../utils/encryption');
 const { logFromRequest, ACTIONS } = require('../utils/auditLogger');
+const { validateWebhookUrl, validateWebhookUrlStrict } = require('../utils/webhookValidator');
 
 // Multer yapılandırması — Tamamen R2, disk kullanılmıyor
 const multerStorage = multer.memoryStorage();
@@ -409,7 +410,7 @@ router.post('/incoming', verifyWebhookKey, [
 
   } catch (error) {
     console.error('Incoming message error:', error.message);
-    res.status(500).json({ error: 'Mesaj kaydedilemedi: ' + error.message });
+    res.status(500).json({ error: 'Mesaj kaydedilemedi' });
   }
 });
 
@@ -488,7 +489,7 @@ router.post('/reaction', verifyWebhookKey, [
 
   } catch (error) {
     console.error('Reaction error:', error.message);
-    res.status(500).json({ error: 'Reaction kaydedilemedi: ' + error.message });
+    res.status(500).json({ error: 'Reaction kaydedilemedi' });
   }
 });
 
@@ -521,10 +522,14 @@ router.get('/templates', verifyToken, async (req, res) => {
       return res.status(400).json({ error: 'Webhook URL tanımlanmamış' });
     }
 
-    // Webhook'a template listesi isteği at
+    // Webhook'a template listesi isteği at (SSRF: DNS rebinding koruması dahil)
+    const urlCheck = await validateWebhookUrlStrict(webhook);
+    if (!urlCheck.safe) {
+      return res.status(400).json({ error: 'Webhook URL güvenli değil' });
+    }
+
     console.log('[TEMPLATE] Webhook isteği atılıyor | userId:', userId);
     const webhookResponse = await axios.post(webhook, {
-      kullancı_id: userId,
       mesaj_formatı: 'template_bilgi'
     }, {
       timeout: 15000,
@@ -544,6 +549,11 @@ router.get('/templates', verifyToken, async (req, res) => {
     }
     console.log('[TEMPLATE] Dönen template sayısı:', templates.length);
 
+    // KVKK: Outbound webhook audit log
+    logFromRequest(req, ACTIONS.WEBHOOK_OUTBOUND, 'webhook', null, {
+      type: 'template_list', success: true, templateCount: templates.length
+    });
+
     res.json({
       success: true,
       templates: templates,
@@ -551,9 +561,11 @@ router.get('/templates', verifyToken, async (req, res) => {
     });
 
   } catch (error) {
-    const n8nBody = error.response?.data;
+    logFromRequest(req, ACTIONS.WEBHOOK_OUTBOUND, 'webhook', null, {
+      type: 'template_list', success: false, error: error.message
+    });
     console.error('Templates fetch error:', error.message);
-    res.status(500).json({ error: 'Template listesi alınamadı: ' + error.message });
+    res.status(500).json({ error: 'Template listesi alınamadı' });
   }
 });
 
@@ -632,8 +644,12 @@ router.post('/send-template', verifyToken, [
 
     if (webhook) {
       try {
+        const urlCheck = await validateWebhookUrlStrict(webhook);
+        if (!urlCheck.safe) {
+          return res.status(400).json({ error: 'Webhook URL güvenli değil' });
+        }
+
         const webhookResponse = await axios.post(webhook, {
-          kullancı_id: userId,
           session_id,
           mesaj_formatı: 'template_gonder',
           template_name,
@@ -679,6 +695,12 @@ router.post('/send-template', verifyToken, [
       }
     }
 
+    // KVKK: Outbound webhook audit log
+    logFromRequest(req, ACTIONS.WEBHOOK_OUTBOUND, 'webhook', String(newMessage.id), {
+      type: 'template_send', success: webhookSuccess, template: template_name,
+      ...(webhookError && { error: webhookError })
+    });
+
     // Socket.IO ile bildir
     const io = req.app.get('io');
     io.to(`user_${userId}`).emit('message_sent', {
@@ -700,7 +722,7 @@ router.post('/send-template', verifyToken, [
 
   } catch (error) {
     console.error('Send template error:', error.message);
-    res.status(500).json({ error: 'Template gönderilemedi: ' + error.message });
+    res.status(500).json({ error: 'Template gönderilemedi' });
   }
 });
 
@@ -819,41 +841,42 @@ router.post('/send', verifyToken, [
 
     if (webhookUrl) {
       try {
-        const webhookResponse = await axios.post(webhookUrl, {
-          kullancı_id: userId,
-          session_id,
-          mesaj_formatı,
-          mesaj_içeriği,
-          ...(replied_to_whatsapp_id && { context_message_id: replied_to_whatsapp_id }),
-          zaman: newMessage.zaman
-        }, {
-          timeout: 30000,
-          headers: { 'Content-Type': 'application/json' }
-        });
+        const urlCheck = await validateWebhookUrlStrict(webhookUrl);
+        if (!urlCheck.safe) {
+          console.warn(`⚠️ SSRF engellendi: userId=${userId}, reason=${urlCheck.reason}`);
+          webhookError = 'Webhook URL güvenli değil';
+        } else {
+          const webhookResponse = await axios.post(webhookUrl, {
+            session_id,
+            mesaj_formatı,
+            mesaj_içeriği,
+            ...(replied_to_whatsapp_id && { context_message_id: replied_to_whatsapp_id }),
+            zaman: newMessage.zaman
+          }, {
+            timeout: 30000,
+            headers: { 'Content-Type': 'application/json' }
+          });
 
-        webhookSuccess = true;
+          webhookSuccess = true;
 
-        // WhatsApp message ID'yi al (her iki formatı da destekle)
-        // Format 1: { message_id: "wamid..." } (n8n)
-        // Format 2: { messages: [{ id: "wamid..." }] } (WhatsApp API)
-        if (webhookResponse.data) {
-          if (webhookResponse.data.message_id) {
-            whatsappMessageId = webhookResponse.data.message_id;
-            console.log('📱 WhatsApp Message ID alındı (n8n format)');
-          } else if (webhookResponse.data.messages && webhookResponse.data.messages[0]) {
-            whatsappMessageId = webhookResponse.data.messages[0].id;
-            console.log('📱 WhatsApp Message ID alındı (WhatsApp format)');
+          // WhatsApp message ID'yi al (her iki formatı da destekle)
+          if (webhookResponse.data) {
+            if (webhookResponse.data.message_id) {
+              whatsappMessageId = webhookResponse.data.message_id;
+              console.log('📱 WhatsApp Message ID alındı (n8n format)');
+            } else if (webhookResponse.data.messages && webhookResponse.data.messages[0]) {
+              whatsappMessageId = webhookResponse.data.messages[0].id;
+              console.log('📱 WhatsApp Message ID alındı (WhatsApp format)');
+            }
           }
+
+          // Webhook başarılıysa sadece WhatsApp ID'yi kaydet (durumu değiştirme!)
+          await pool.query(
+            `UPDATE "${userId}_chat" SET whatsapp_message_id = $1 WHERE id = $2`,
+            [whatsappMessageId, newMessage.id]
+          );
+          newMessage.whatsapp_message_id = whatsappMessageId;
         }
-
-        // Webhook başarılıysa sadece WhatsApp ID'yi kaydet (durumu değiştirme!)
-        // Durum sadece WhatsApp'tan status webhook gelince güncellenecek
-        await pool.query(
-          `UPDATE "${userId}_chat" SET whatsapp_message_id = $1 WHERE id = $2`,
-          [whatsappMessageId, newMessage.id]
-        );
-        newMessage.whatsapp_message_id = whatsappMessageId;
-
       } catch (webhookErr) {
         console.error('Webhook error:', webhookErr.message);
         webhookError = webhookErr.message;
@@ -877,6 +900,14 @@ router.post('/send', verifyToken, [
       }
     } else {
       console.warn(`User ${userId} has no webhook URL configured`);
+    }
+
+    // KVKK: Outbound webhook audit log
+    if (webhookUrl) {
+      logFromRequest(req, ACTIONS.WEBHOOK_OUTBOUND, 'webhook', String(newMessage.id), {
+        type: 'text_send', success: webhookSuccess,
+        ...(webhookError && { error: webhookError })
+      });
     }
 
     // Socket.IO ile kullanıcının kendi client'ına da bildir (multi-device için)
@@ -1418,47 +1449,67 @@ router.post('/upload', verifyToken, upload.single('file'), async (req, res) => {
     
     if (webhookUrl) {
       try {
-        // Dosyayı base64'e çevir
-        const fileBase64 = req.file.buffer.toString('base64');
-        
-        const webhookResponse = await axios.post(webhookUrl, {
-          kullancı_id: userId,
-          session_id,
-          mesaj_turu: message.mesaj_turu,
-          mesaj: mesaj || `[Dosya: ${req.file.originalname}]`,
-          file_id: fileId,
-          file_name: req.file.originalname,
-          file_size: req.file.size,
-          file_type: req.file.mimetype,
-          file_base64: fileBase64, // Base64 encoded dosya
-          zaman: message.zaman
-        }, { timeout: 30000 }); // Timeout artırıldı (büyük dosyalar için)
-        
-        webhookSuccess = true;
-        
-        // WhatsApp message ID'yi al (her iki formatı da destekle)
-        if (webhookResponse.data) {
-          if (webhookResponse.data.message_id) {
-            whatsappMessageId = webhookResponse.data.message_id;
-            console.log('📱 WhatsApp Message ID alındı (dosya - n8n format)');
-          } else if (webhookResponse.data.messages && webhookResponse.data.messages[0]) {
-            whatsappMessageId = webhookResponse.data.messages[0].id;
-            console.log('📱 WhatsApp Message ID alındı (dosya - WhatsApp format)');
+        const urlCheck = await validateWebhookUrlStrict(webhookUrl);
+        if (!urlCheck.safe) {
+          console.warn(`⚠️ SSRF engellendi (dosya): userId=${userId}, reason=${urlCheck.reason}`);
+          webhookError = 'Webhook URL güvenli değil';
+        } else {
+          // Dosyayı base64'e çevir
+          const fileBase64 = req.file.buffer.toString('base64');
+
+          const webhookResponse = await axios.post(webhookUrl, {
+            session_id,
+            mesaj_turu: message.mesaj_turu,
+            mesaj: mesaj || `[Dosya: ${req.file.originalname}]`,
+            file_id: fileId,
+            file_name: req.file.originalname,
+            file_size: req.file.size,
+            file_type: req.file.mimetype,
+            file_base64: fileBase64,
+            zaman: message.zaman
+          }, { timeout: 30000 });
+
+          webhookSuccess = true;
+
+          // WhatsApp message ID'yi al (her iki formatı da destekle)
+          if (webhookResponse.data) {
+            if (webhookResponse.data.message_id) {
+              whatsappMessageId = webhookResponse.data.message_id;
+              console.log('📱 WhatsApp Message ID alındı (dosya - n8n format)');
+            } else if (webhookResponse.data.messages && webhookResponse.data.messages[0]) {
+              whatsappMessageId = webhookResponse.data.messages[0].id;
+              console.log('📱 WhatsApp Message ID alındı (dosya - WhatsApp format)');
+            }
           }
+
+          // Sadece WhatsApp ID'yi kaydet (durumu değiştirme!)
+          await pool.query(
+            `UPDATE "${userId}_chat" SET whatsapp_message_id = $1 WHERE id = $2`,
+            [whatsappMessageId, messageId]
+          );
         }
-        
-        // Sadece WhatsApp ID'yi kaydet (durumu değiştirme!)
-        await pool.query(
-          `UPDATE "${userId}_chat" SET whatsapp_message_id = $1 WHERE id = $2`,
-          [whatsappMessageId, messageId]
-        );
-      } catch (error) {
-        webhookError = error.message;
-        await pool.query(
-          `UPDATE "${userId}_chat" SET mesaj_durumu = 'failed' WHERE id = $1`,
-          [messageId]
-        );
+      } catch (webhookErr) {
+        webhookError = webhookErr.message;
+        // Timeout ayrımı: büyük dosyalarda timeout olabilir, failed yapma
+        const isTimeout = webhookErr.code === 'ECONNABORTED' ||
+                          webhookErr.message?.includes('timeout');
+        if (!isTimeout) {
+          await pool.query(
+            `UPDATE "${userId}_chat" SET mesaj_durumu = 'failed' WHERE id = $1`,
+            [messageId]
+          );
+        } else {
+          console.warn(`⚠️ Webhook timeout (dosya): User ${userId} — mesaj pending olarak bırakıldı`);
+        }
       }
+    }
+
+    // KVKK: Outbound webhook audit log
+    if (webhookUrl) {
+      logFromRequest(req, ACTIONS.WEBHOOK_OUTBOUND, 'webhook', String(messageId), {
+        type: 'file_send', success: webhookSuccess, fileType: req.file?.mimetype,
+        ...(webhookError && { error: webhookError })
+      });
     }
 
     // 6. Socket.IO emit
@@ -1496,7 +1547,7 @@ router.post('/upload', verifyToken, upload.single('file'), async (req, res) => {
 
   } catch (error) {
     console.error('File upload error:', error.message);
-    res.status(500).json({ error: 'Dosya yüklenemedi: ' + error.message });
+    res.status(500).json({ error: 'Dosya yüklenemedi' });
   }
 });
 
@@ -2261,6 +2312,8 @@ router.get('/webhook/status', (req, res) => {
   const challenge = req.query['hub.challenge'];
 
   // Webhook verification (WhatsApp webhook kurulumu için)
+  // NOT: Bu endpoint şu an kullanılmıyor — WhatsApp bağlantısı n8n üzerinden.
+  // Meta doğrudan bu backend'e bağlanmaz. Yine de endpoint korunuyor.
   const VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN || 'kodbox_webhook_2026';
 
   if (mode === 'subscribe' && token === VERIFY_TOKEN) {

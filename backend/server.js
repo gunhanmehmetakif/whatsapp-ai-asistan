@@ -46,6 +46,17 @@ const apiLimiter = rateLimit({
   validate: { trustProxy: false }
 });
 
+// Rate limiting - Webhook endpoint'leri (n8n / WhatsApp gelen mesajlar)
+// Müşteri hizmetleri: yoğun saatte dakikada 500 mesaj yeterli
+const webhookLimiter = rateLimit({
+  windowMs: 1 * 60 * 1000, // 1 dakika
+  max: 500,                 // IP başına dakikada 500 istek
+  message: { error: 'Webhook rate limit aşıldı. Dakikada maksimum 500 istek.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: { trustProxy: false }
+});
+
 // Middleware
 app.use(helmet({
   crossOriginResourcePolicy: { policy: 'cross-origin' },
@@ -169,7 +180,12 @@ app.get('/api/health', async (req, res) => {
 // Auth endpoint'leri için rate limiter
 app.use('/api/auth', authLimiter, authRoutes);
 
-// KVKK: Tüm API route'larına genel rate limit
+// Webhook endpoint'lerine özel rate limit (genel apiLimiter'den ÖNCE — yoksa 200/dk'ya takılır)
+app.use('/api/messages/incoming', webhookLimiter);
+app.use('/api/messages/reaction', webhookLimiter);
+app.use('/api/messages/webhook', webhookLimiter);
+
+// KVKK: Tüm API route'larına genel rate limit (webhook'lardan SONRA — webhook kendi limiter'ını kullanır)
 app.use('/api', apiLimiter);
 
 // Diğer endpoint'ler
