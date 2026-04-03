@@ -22,6 +22,8 @@ function generateApiKey() {
 function hashApiKey(apiKey) {
   return crypto.createHash('sha256').update(apiKey).digest('hex');
 }
+
+/**
  * 6 haneli benzersiz kullanıcı numarası oluşturur (100000-999999 arası)
  * @returns {Promise<string>} Benzersiz kullanıcı numarası
  */
