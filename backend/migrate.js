@@ -60,6 +60,10 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMP;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS encryption_key TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS failed_login_attempts INTEGER DEFAULT 0;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS locked_until TIMESTAMP;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS api_key_hash VARCHAR(64);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS api_key_prefix VARCHAR(12);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_api_key_hash ON users(api_key_hash);
 `,
 
 // ═══════════════════════════════════════════════════════════════════════════

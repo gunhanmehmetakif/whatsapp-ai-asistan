@@ -4,7 +4,7 @@ const bcrypt = require('bcrypt');
 const { body, query, validationResult } = require('express-validator');
 const pool = require('../config/database');
 const { verifyToken, isAdmin } = require('../middleware/auth');
-const { generateUserNumber, generateTemporaryPassword } = require('../utils/generators');
+const { generateUserNumber, generateTemporaryPassword, generateApiKey } = require('../utils/generators');
 const { sendNewUserEmail, sendPasswordResetEmail } = require('../services/emailService');
 const { generateEncryptedDEK } = require('../utils/encryption');
 const { logFromRequest, ACTIONS } = require('../utils/auditLogger');
@@ -15,7 +15,7 @@ router.get('/users', verifyToken, isAdmin, async (req, res) => {
   try {
     const result = await pool.query(
       `SELECT id, user_number, full_name, email, tel, webhook, role, is_active, 
-              is_first_login, connection_type, created_at, last_login 
+              is_first_login, connection_type, api_key_prefix, created_at, last_login 
        FROM users 
        ORDER BY created_at DESC`
     );
@@ -61,12 +61,14 @@ router.post('/users', verifyToken, isAdmin, [
     const connType = connection_type || 'whatsapp_business';
     // Şifreleme anahtarı (DEK) üret
     const encryptionKey = generateEncryptedDEK();
+    // Kullanıcıya özel API key üret
+    const { apiKey, apiKeyHash, apiKeyPrefix } = generateApiKey();
 
     const result = await pool.query(
-      `INSERT INTO users (user_number, full_name, email, tel, webhook, password, role, is_first_login, connection_type, encryption_key) 
-       VALUES ($1, $2, $3, $4, $5, $6, $7, true, $8, $9) 
+      `INSERT INTO users (user_number, full_name, email, tel, webhook, password, role, is_first_login, connection_type, encryption_key, api_key_hash, api_key_prefix) 
+       VALUES ($1, $2, $3, $4, $5, $6, $7, true, $8, $9, $10, $11) 
        RETURNING id, user_number, full_name, email, tel, webhook, role, connection_type, created_at`,
-      [userNumber, fullName, email, tel || null, webhook, hashedPassword, role, connType, encryptionKey]
+      [userNumber, fullName, email, tel || null, webhook, hashedPassword, role, connType, encryptionKey, apiKeyHash, apiKeyPrefix]
     );
 
     // Mail gönder (hata olsa bile kullanıcı oluşturulmuş olur)
@@ -83,9 +85,11 @@ router.post('/users', verifyToken, isAdmin, [
       user: result.rows[0],
       credentials: {
         userNumber: userNumber,
-        temporaryPassword: tempPassword
+        temporaryPassword: tempPassword,
+        apiKey: apiKey,
+        apiKeyPrefix: apiKeyPrefix
       },
-      warning: 'Bu şifreyi güvenli bir şekilde kullanıcıya iletin. Bu şifre bir daha gösterilmeyecektir.'
+      warning: 'Bu şifreyi ve API key\'i güvenli bir şekilde kullanıcıya iletin. Bunlar bir daha gösterilmeyecektir.'
     });
 
     // Audit log: kullanıcı oluşturuldu
@@ -512,6 +516,52 @@ router.get('/audit-logs/export', verifyToken, isAdmin, [
   } catch (error) {
     console.error('Admin audit log export hatası:', error.message);
     res.status(500).json({ error: 'Denetim logları dışa aktarılamadı' });
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// API KEY YÖNETİMİ
+// ═══════════════════════════════════════════════════════════════════════════
+
+// API key yenile (sadece admin)
+router.post('/users/:id/regenerate-api-key', verifyToken, isAdmin, async (req, res) => {
+  const userId = parseInt(req.params.id);
+
+  try {
+    // Kullanıcı var mı kontrol et
+    const userCheck = await pool.query(
+      'SELECT id, full_name, email FROM users WHERE id = $1',
+      [userId]
+    );
+    if (userCheck.rows.length === 0) {
+      return res.status(404).json({ error: 'Kullanıcı bulunamadı' });
+    }
+
+    // Yeni API key üret
+    const { apiKey, apiKeyHash, apiKeyPrefix } = generateApiKey();
+
+    await pool.query(
+      'UPDATE users SET api_key_hash = $1, api_key_prefix = $2, updated_at = NOW() WHERE id = $3',
+      [apiKeyHash, apiKeyPrefix, userId]
+    );
+
+    // Audit log
+    await logFromRequest(req, ACTIONS.SETTINGS_CHANGED, 'user', userId, {
+      action: 'api_key_regenerated',
+      target_user: userCheck.rows[0].email
+    });
+
+    res.json({
+      success: true,
+      message: 'API key yenilendi',
+      apiKey: apiKey,
+      apiKeyPrefix: apiKeyPrefix,
+      warning: 'Bu key sadece bir kez gösterilir. Şimdi kopyalayın!'
+    });
+
+  } catch (error) {
+    console.error('Regenerate API key error:', error.message);
+    res.status(500).json({ error: 'API key yenilenemedi' });
   }
 });
 

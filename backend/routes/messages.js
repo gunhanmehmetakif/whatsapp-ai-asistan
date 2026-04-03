@@ -41,9 +41,9 @@ const upload = multer({
 /**
  * POST /api/messages/incoming
  * Dışarıdan gelen mesajları kabul eder (webhook endpoint)
- * GÜVENLİK: Authorization header ile WEBHOOK_API_KEY gerekli
+ * GÜVENLİK: Kullanıcıya özel API key ile kimlik doğrulama
  * Body: { 
- *   kullancı_id, session_id?, lid?, mesaj_formatı, mesaj_içeriği?,
+ *   session_id?, lid?, mesaj_formatı, mesaj_içeriği?,
  *   file_base64?, file_url?, file_name?, file_type?
  * }
  * NOT: session_id veya lid alanlarından en az biri zorunludur.
@@ -51,7 +51,6 @@ const upload = multer({
  *      bu durumda session_id boş, lid dolu gelir.
  */
 router.post('/incoming', verifyWebhookKey, [
-  body('kullancı_id').isInt().withMessage('Geçerli bir kullanıcı ID girin'),
   body('session_id').optional().isString(),
   body('lid').optional().isString(),    // evolution_qr gizli numara (@lid formatı)
   body('mesaj_formatı').isIn(['text', 'image', 'file', 'video', 'audio', 'location', 'sticker']).withMessage('Geçersiz mesaj formatı'),
@@ -71,8 +70,11 @@ router.post('/incoming', verifyWebhookKey, [
     return res.status(400).json({ error: errors.array()[0].msg });
   }
 
+  // Kullanıcı kimliği API key'den gelir (middleware tarafından set edilir)
+  const kullancı_id = req.webhookUser.id;
+
   const { 
-    kullancı_id, session_id, lid, mesaj_formatı, mesaj_id, mesaj_içeriği,
+    session_id, lid, mesaj_formatı, mesaj_id, mesaj_içeriği,
     file_base64, file_url, file_name, file_type, context_id,
     latitude, longitude, location_name
   } = req.body;
@@ -88,11 +90,7 @@ router.post('/incoming', verifyWebhookKey, [
   }
 
   try {
-    // Kullanıcının varlığını kontrol et
-    const userCheck = await pool.query('SELECT id FROM users WHERE id = $1', [kullancı_id]);
-    if (userCheck.rows.length === 0) {
-      return res.status(404).json({ error: 'Kullanıcı bulunamadı' });
-    }
+    // Kullanıcı varlığı API key middleware'i tarafından doğrulandı
 
     // People tablosunda kişi var mı kontrol et
     // Öncelik sırası: (1) session_id ile ara, (2) @lid ile ara
@@ -418,12 +416,11 @@ router.post('/incoming', verifyWebhookKey, [
 /**
  * POST /api/messages/reaction
  * Müşteriden gelen WhatsApp reaction'ı kaydeder
- * GÜVENLİK: WEBHOOK_API_KEY gerekli
- * Body: { kullancı_id, whatsapp_message_id, from, emoji }
+ * GÜVENLİK: Kullanıcıya özel API key ile kimlik doğrulama
+ * Body: { whatsapp_message_id, from, emoji }
  * emoji boş string ise reaction kaldırılmış demektir
  */
 router.post('/reaction', verifyWebhookKey, [
-  body('kullancı_id').isInt().withMessage('Geçerli bir kullanıcı ID girin'),
   body('whatsapp_message_id').notEmpty().withMessage('whatsapp_message_id gerekli'),
   body('from').notEmpty().withMessage('from gerekli'),
   body('emoji').isString().withMessage('emoji string olmalı'),
@@ -433,7 +430,8 @@ router.post('/reaction', verifyWebhookKey, [
     return res.status(400).json({ error: errors.array()[0].msg });
   }
 
-  const { kullancı_id, whatsapp_message_id, from, emoji } = req.body;
+  const kullancı_id = req.webhookUser.id;
+  const { whatsapp_message_id, from, emoji } = req.body;
 
   try {
     // Mesajı whatsapp_message_id ile bul
@@ -2093,18 +2091,19 @@ router.delete('/clear/:session_id', verifyToken, async (req, res) => {
  * POST /api/messages/webhook/status
  * WhatsApp'tan gelen mesaj durum güncellemelerini işler
  * (okundu, iletildi, hata, vb.)
- * GÜVENLİK: Authorization header ile WEBHOOK_API_KEY gerekli
+ * GÜVENLİK: Kullanıcıya özel API key ile kimlik doğrulama
  * 
- * Format 1 (n8n - optimize): { kullancı_id, whatsapp_message_id, status }
+ * Format 1 (n8n - optimize): { whatsapp_message_id, status }
  * Format 2 (WhatsApp direkt): { entry: [...] }
  */
 router.post('/webhook/status', verifyWebhookKey, async (req, res) => {
+  const kullancı_id = req.webhookUser.id;
   try {
     console.log('📥 WhatsApp Status Webhook alındı:', JSON.stringify(req.body, null, 2));
 
-    // Format 1: n8n'den gelen optimize format (kullancı_id + whatsapp_message_id)
-    if (req.body.kullancı_id && req.body.whatsapp_message_id) {
-      const { kullancı_id, whatsapp_message_id, status } = req.body;
+    // Format 1: n8n'den gelen optimize format (whatsapp_message_id + status)
+    if (req.body.whatsapp_message_id) {
+      const { whatsapp_message_id, status } = req.body;
       
       console.log(`📱 Mesaj durumu güncelleniyor: User ${kullancı_id}, WhatsApp ID ${whatsapp_message_id} -> ${status}`);
 
@@ -2165,7 +2164,8 @@ router.post('/webhook/status', verifyWebhookKey, async (req, res) => {
       }
     }
 
-    // Format 2: WhatsApp'tan gelen orijinal format (yedek - tüm kullanıcıları tara)
+    // Format 2: WhatsApp'tan gelen orijinal format
+    // API key ile kullanıcı zaten biliniyor — sadece o kullanıcının tablosunu tara
     const { entry } = req.body;
     
     if (!entry || !Array.isArray(entry)) {
@@ -2205,51 +2205,38 @@ router.post('/webhook/status', verifyWebhookKey, async (req, res) => {
               mesajDurumu = messageStatus;
           }
 
-          // Tüm kullanıcıların chat tablolarında bu message_id'yi ara ve güncelle
-          const usersResult = await pool.query('SELECT id FROM users WHERE role = $1', ['user']);
-          
-          let updated = false;
-          for (const user of usersResult.rows) {
-            const userId = user.id;
-            
-            try {
-              const updateResult = await pool.query(
-                `UPDATE "${userId}_chat"
-                 SET mesaj_durumu = $1
-                 FROM "${userId}_people"
-                 WHERE "${userId}_chat".person_id = "${userId}_people".id
-                   AND "${userId}_chat".whatsapp_message_id = $2
-                 RETURNING "${userId}_chat".id,
-                           "${userId}_people".session_id,
-                           "${userId}_chat".mesaj_durumu`,
-                [mesajDurumu, whatsappMessageId]
-              );
+          // API key'den gelen kullanıcının tablosunda güncelle
+          try {
+            const updateResult = await pool.query(
+              `UPDATE "${kullancı_id}_chat"
+               SET mesaj_durumu = $1
+               FROM "${kullancı_id}_people"
+               WHERE "${kullancı_id}_chat".person_id = "${kullancı_id}_people".id
+                 AND "${kullancı_id}_chat".whatsapp_message_id = $2
+               RETURNING "${kullancı_id}_chat".id,
+                         "${kullancı_id}_people".session_id,
+                         "${kullancı_id}_chat".mesaj_durumu`,
+              [mesajDurumu, whatsappMessageId]
+            );
 
-              if (updateResult.rowCount > 0) {
-                updated = true;
-                const updatedMessage = updateResult.rows[0];
-                console.log(`✅ Mesaj durumu güncellendi: User ${userId}, Message ID ${updatedMessage.id} -> ${mesajDurumu}`);
+            if (updateResult.rowCount > 0) {
+              const updatedMessage = updateResult.rows[0];
+              console.log(`✅ Mesaj durumu güncellendi: User ${kullancı_id}, Message ID ${updatedMessage.id} -> ${mesajDurumu}`);
 
-                // Socket.IO ile gerçek zamanlı güncelleme gönder
-                const io = req.app.get('io');
-                io.to(`user_${userId}`).emit('message_status_updated', {
-                  message_id: updatedMessage.id,
-                  whatsapp_message_id: whatsappMessageId,
-                  session_id: updatedMessage.session_id,
-                  mesaj_durumu: mesajDurumu,
-                  timestamp: timestamp
-                });
-
-                break; // Mesaj bulundu, diğer kullanıcıları taramaya gerek yok
-              }
-            } catch (error) {
-              // Tablo yoksa veya başka hata varsa sessizce devam et
-              continue;
+              // Socket.IO ile gerçek zamanlı güncelleme gönder
+              const io = req.app.get('io');
+              io.to(`user_${kullancı_id}`).emit('message_status_updated', {
+                message_id: updatedMessage.id,
+                whatsapp_message_id: whatsappMessageId,
+                session_id: updatedMessage.session_id,
+                mesaj_durumu: mesajDurumu,
+                timestamp: timestamp
+              });
+            } else {
+              console.warn(`⚠️ Mesaj bulunamadı: User ${kullancı_id}, ${whatsappMessageId}`);
             }
-          }
-
-          if (!updated) {
-            console.warn(`⚠️ Mesaj bulunamadı: ${whatsappMessageId}`);
+          } catch (error) {
+            console.error(`❌ Mesaj güncelleme hatası: User ${kullancı_id}`, error.message);
           }
         }
       }

@@ -1,9 +1,13 @@
 /**
  * Webhook Authentication Middleware
- * Webhook endpoint'lerine gelen isteklerin güvenliğini sağlar
+ * Kullanıcıya özel API key ile kimlik doğrulama yapar.
  * 1. IP whitelist kontrolü (sadece sunucu IP'si ve Docker iç ağı)
- * 2. Authorization header'ında gönderilen API key'i kontrol eder
+ * 2. Authorization header'daki API key → SHA-256 hash → users tablosundan kullanıcı bul
+ * 3. req.webhookUser = { id, connection_type } set eder
  */
+
+const pool = require('../config/database');
+const { hashApiKey } = require('../utils/generators');
 
 // İzin verilen IP'ler: sunucu public IP + Docker/localhost iç ağlar
 const ALLOWED_IPS = (process.env.WEBHOOK_ALLOWED_IPS || '203.0.113.10')
@@ -28,7 +32,7 @@ const isAllowedIP = (ip) => {
   return false;
 };
 
-const verifyWebhookKey = (req, res, next) => {
+const verifyWebhookKey = async (req, res, next) => {
   // ── 1. IP Kontrolü ────────────────────────────────────────────────
   const clientIP = req.ip || req.connection?.remoteAddress || '';
   if (!isAllowedIP(clientIP)) {
@@ -40,7 +44,6 @@ const verifyWebhookKey = (req, res, next) => {
   }
 
   // ── 2. API Key Kontrolü ───────────────────────────────────────────
-  // Authorization header'ından API key'i al
   const authHeader = req.headers.authorization;
   
   if (!authHeader) {
@@ -54,33 +57,50 @@ const verifyWebhookKey = (req, res, next) => {
   // Bearer token formatı kontrolü
   let apiKey;
   if (authHeader.startsWith('Bearer ')) {
-    apiKey = authHeader.substring(7); // "Bearer " kısmını kaldır
+    apiKey = authHeader.substring(7);
   } else {
-    apiKey = authHeader; // Direkt key gönderilmişse
+    apiKey = authHeader;
   }
 
-  // .env'deki WEBHOOK_API_KEY ile karşılaştır
-  const expectedKey = process.env.WEBHOOK_API_KEY;
-
-  if (!expectedKey) {
-    console.error('❌ WEBHOOK_API_KEY .env dosyasında tanımlı değil!');
-    return res.status(500).json({ error: 'Server configuration error' });
-  }
-
-  if (apiKey !== expectedKey) {
-    console.warn('⚠️ Geçersiz webhook API key:', {
-      ip: req.ip,
-      path: req.path
-    });
-    return res.status(403).json({ 
-      error: 'Forbidden',
-      message: 'Geçersiz API key'
+  if (!apiKey || apiKey.length < 10) {
+    return res.status(401).json({
+      error: 'Unauthorized',
+      message: 'Geçersiz API key formatı.'
     });
   }
 
-  // API key doğru - devam et
-  console.log('✅ Webhook doğrulandı:', req.path);
-  next();
+  // ── 3. Kullanıcı Bazlı Doğrulama ─────────────────────────────────
+  try {
+    const keyHash = hashApiKey(apiKey);
+    const result = await pool.query(
+      'SELECT id, connection_type FROM users WHERE api_key_hash = $1 AND is_active = TRUE',
+      [keyHash]
+    );
+
+    if (result.rows.length === 0) {
+      console.warn('⚠️ Geçersiz webhook API key:', {
+        ip: req.ip,
+        path: req.path,
+        prefix: apiKey.substring(0, 10)
+      });
+      return res.status(403).json({ 
+        error: 'Forbidden',
+        message: 'Geçersiz API key'
+      });
+    }
+
+    // Kullanıcıyı request'e ekle
+    req.webhookUser = {
+      id: result.rows[0].id,
+      connection_type: result.rows[0].connection_type
+    };
+
+    console.log(`✅ Webhook doğrulandı: userId=${req.webhookUser.id}, path=${req.path}`);
+    next();
+  } catch (error) {
+    console.error('❌ Webhook auth DB hatası:', error.message);
+    return res.status(500).json({ error: 'Server error' });
+  }
 };
 
 module.exports = { verifyWebhookKey };

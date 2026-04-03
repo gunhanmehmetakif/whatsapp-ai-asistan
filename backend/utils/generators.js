@@ -1,6 +1,27 @@
 const pool = require('../config/database');
+const crypto = require('crypto');
 
 /**
+ * Kullanıcıya özel API key üretir
+ * Format: sk_ + 48 hex karakter = toplam 51 karakter
+ * @returns {{ apiKey: string, apiKeyHash: string, apiKeyPrefix: string }}
+ */
+function generateApiKey() {
+  const raw = crypto.randomBytes(24).toString('hex'); // 48 hex char
+  const apiKey = `sk_${raw}`;
+  const apiKeyHash = crypto.createHash('sha256').update(apiKey).digest('hex');
+  const apiKeyPrefix = apiKey.substring(0, 10); // "sk_a1b2c3d" → tanımlama için
+  return { apiKey, apiKeyHash, apiKeyPrefix };
+}
+
+/**
+ * API key'i SHA-256 ile hashler (doğrulama için)
+ * @param {string} apiKey
+ * @returns {string} 64 hex karakter hash
+ */
+function hashApiKey(apiKey) {
+  return crypto.createHash('sha256').update(apiKey).digest('hex');
+}
  * 6 haneli benzersiz kullanıcı numarası oluşturur (100000-999999 arası)
  * @returns {Promise<string>} Benzersiz kullanıcı numarası
  */
@@ -87,5 +108,7 @@ function validatePassword(password) {
 module.exports = {
   generateUserNumber,
   generateTemporaryPassword,
-  validatePassword
+  validatePassword,
+  generateApiKey,
+  hashApiKey
 };
