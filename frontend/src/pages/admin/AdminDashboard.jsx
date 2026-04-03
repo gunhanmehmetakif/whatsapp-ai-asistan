@@ -26,6 +26,7 @@ const AdminDashboard = () => {
   const [createUserError, setCreateUserError] = useState('');
   const [editUserError, setEditUserError] = useState('');
   const [createdUserCredentials, setCreatedUserCredentials] = useState(null);
+  const [regeneratedApiKey, setRegeneratedApiKey] = useState(null);
 
   // Audit log state
   const [auditLogs, setAuditLogs] = useState([]);
@@ -131,6 +132,23 @@ const AdminDashboard = () => {
       alert('Kullanıcı silindi');
     } catch (error) {
       alert(error.response?.data?.error || 'Kullanıcı silinemedi');
+    }
+  };
+
+  const handleRegenerateApiKey = async (userId) => {
+    const targetUser = users.find(u => u.id === userId);
+    if (!confirm(`${targetUser?.full_name || 'Bu kullanıcı'} için API key yenilenecek.\n\nEski key geçersiz olacak ve n8n workflow'u güncellenmelidir.\n\nDevam edilsin mi?`)) return;
+
+    try {
+      const response = await api.post(`/admin/users/${userId}/regenerate-api-key`);
+      setRegeneratedApiKey({
+        userName: targetUser?.full_name || targetUser?.email,
+        apiKey: response.data.apiKey,
+        apiKeyPrefix: response.data.apiKeyPrefix
+      });
+      loadUsers();
+    } catch (error) {
+      alert(error.response?.data?.error || 'API key yenilenemedi');
     }
   };
 
@@ -488,6 +506,27 @@ const AdminDashboard = () => {
                         </button>
                       </div>
                     </div>
+                    {createdUserCredentials.apiKey && (
+                      <div className="mb-2">
+                        <strong>🔑 API Key (n8n webhook için):</strong>
+                        <div className="input-group mt-1">
+                          <input 
+                            type="text" 
+                            className="form-control fw-bold" 
+                            value={createdUserCredentials.apiKey} 
+                            readOnly 
+                            style={{ fontSize: '0.85rem', fontFamily: 'monospace' }}
+                          />
+                          <button 
+                            className="btn btn-outline-secondary" 
+                            onClick={() => navigator.clipboard.writeText(createdUserCredentials.apiKey)}
+                          >
+                            📋 Kopyala
+                          </button>
+                        </div>
+                        <small className="text-muted">n8n Authorization header: <code>Bearer {createdUserCredentials.apiKey}</code></small>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -498,6 +537,52 @@ const AdminDashboard = () => {
               <div className="modal-footer">
                 <button type="button" className="btn btn-primary" onClick={handleCloseCredentialsModal}>
                   Anladım, Kapat
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* API Key Yenileme Modal'ı */}
+      {regeneratedApiKey && (
+        <div className="modal show d-block" style={{ backgroundColor: 'rgba(0,0,0,0.8)' }} tabIndex="-1">
+          <div className="modal-dialog modal-dialog-centered">
+            <div className="modal-content">
+              <div className="modal-header bg-info text-white">
+                <h5 className="modal-title">🔑 API Key Yenilendi</h5>
+              </div>
+              <div className="modal-body">
+                <div className="alert alert-warning">
+                  <strong>⚠️ ÖNEMLİ:</strong> Bu key bir daha gösterilmeyecektir! Şimdi kopyalayın.
+                </div>
+                <p><strong>Kullanıcı:</strong> {regeneratedApiKey.userName}</p>
+                <div className="mb-3">
+                  <strong>Yeni API Key:</strong>
+                  <div className="input-group mt-1">
+                    <input 
+                      type="text" 
+                      className="form-control fw-bold" 
+                      value={regeneratedApiKey.apiKey} 
+                      readOnly 
+                      style={{ fontSize: '0.85rem', fontFamily: 'monospace' }}
+                    />
+                    <button 
+                      className="btn btn-outline-secondary" 
+                      onClick={() => navigator.clipboard.writeText(regeneratedApiKey.apiKey)}
+                    >
+                      📋 Kopyala
+                    </button>
+                  </div>
+                </div>
+                <div className="alert alert-info">
+                  <strong>ℹ️ n8n'de güncelle:</strong><br />
+                  Authorization header: <code>Bearer {regeneratedApiKey.apiKey}</code>
+                </div>
+              </div>
+              <div className="modal-footer">
+                <button type="button" className="btn btn-primary" onClick={() => setRegeneratedApiKey(null)}>
+                  Kopyaladım, Kapat
                 </button>
               </div>
             </div>
@@ -709,6 +794,7 @@ const AdminDashboard = () => {
                           <th>Webhook</th>
                           <th>Rol</th>
                           <th>Durum</th>
+                          <th>API Key</th>
                           <th>Kayıt Tarihi</th>
                           <th>İşlemler</th>
                         </tr>
@@ -746,6 +832,15 @@ const AdminDashboard = () => {
                                 {u.is_active ? 'Aktif' : 'Pasif'}
                               </span>
                             </td>
+                            <td>
+                              {u.api_key_prefix ? (
+                                <span className="badge bg-dark" style={{ fontFamily: 'monospace' }} title="API key mevcut">
+                                  {u.api_key_prefix}...
+                                </span>
+                              ) : (
+                                <span className="badge bg-secondary">Yok</span>
+                              )}
+                            </td>
                             <td>{new Date(u.created_at).toLocaleDateString('tr-TR')}</td>
                             <td>
                               <button
@@ -763,6 +858,15 @@ const AdminDashboard = () => {
                               >
                                 🔑 Şifre Sıfırla
                               </button>
+                              {u.role !== 'admin' && (
+                                <button
+                                  className="btn btn-info btn-sm me-2"
+                                  onClick={() => handleRegenerateApiKey(u.id)}
+                                  title="API key yenile"
+                                >
+                                  🔄 API Key
+                                </button>
+                              )}
                               <button
                                 className="btn btn-danger btn-sm"
                                 onClick={() => handleDeleteUser(u.id)}
