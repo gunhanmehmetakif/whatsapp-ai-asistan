@@ -115,6 +115,19 @@ function createAccessToken(user, sessionId = null) {
   );
 }
 
+/** Kullanıcının erişebildiği modül ID'lerini döndürür (admin = tümü) */
+async function getUserModules(userId, role) {
+  if (role === 'admin') {
+    const result = await pool.query('SELECT id FROM modules ORDER BY sort_order');
+    return result.rows.map(r => r.id);
+  }
+  const result = await pool.query(
+    'SELECT module_id FROM user_modules WHERE user_id = $1 ORDER BY module_id',
+    [userId]
+  );
+  return result.rows.map(r => r.module_id);
+}
+
 // Mevcut kullanıcı bilgilerini döner (token geçerliyse)
 router.get('/me', verifyToken, async (req, res) => {
   try {
@@ -126,6 +139,7 @@ router.get('/me', verifyToken, async (req, res) => {
       return res.status(404).json({ error: 'Kullanıcı bulunamadı' });
     }
     const user = result.rows[0];
+    const modules = await getUserModules(user.id, user.role);
     res.json({
       id: user.id,
       userNumber: user.user_number,
@@ -136,7 +150,8 @@ router.get('/me', verifyToken, async (req, res) => {
       connectionType: user.connection_type,
       tel: user.tel,
       about: user.about,
-      webhook: user.webhook
+      webhook: user.webhook,
+      modules
     });
   } catch (error) {
     console.error('Me endpoint error:', error.message);
@@ -232,6 +247,8 @@ router.post('/login', [
     // Audit log: başarılı giriş
     await logAudit({ userId: user.id, sessionId, action: ACTIONS.LOGIN_SUCCESS, resourceType: 'user', resourceId: String(user.id), details: { role: user.role }, ipAddress: ip, userAgent: req.headers['user-agent'] });
 
+    const modules = await getUserModules(user.id, user.role);
+
     res.json({
       message: 'Giriş başarılı',
       token,
@@ -243,7 +260,8 @@ router.post('/login', [
         email: user.email,
         role: user.role,
         isFirstLogin: user.is_first_login,
-        connectionType: user.connection_type
+        connectionType: user.connection_type,
+        modules
       }
     });
 
@@ -323,7 +341,9 @@ router.post('/change-password', verifyToken, [
     // Audit log: şifre değiştirildi
     await logFromRequest(req, ACTIONS.PASSWORD_CHANGED, 'user', userId, { isFirstLogin: user.is_first_login });
 
-    res.json({ 
+    const modules = await getUserModules(user.id, user.role);
+
+    res.json({
       message: 'Şifre başarıyla değiştirildi',
       isFirstLogin: false,
       token: newToken,
@@ -334,7 +354,8 @@ router.post('/change-password', verifyToken, [
         fullName: user.full_name,
         email: user.email,
         role: user.role,
-        isFirstLogin: false
+        isFirstLogin: false,
+        modules
       }
     });
 
@@ -460,6 +481,7 @@ router.post('/refresh-token', [
 
     // Sliding window: access token'a yeni session_id embed et
     const newAccessToken = createAccessToken(row, newSessionId);
+    const modules = await getUserModules(row.user_id, row.role);
 
     res.json({
       token: newAccessToken,
@@ -471,7 +493,8 @@ router.post('/refresh-token', [
         email: row.email,
         role: row.role,
         isFirstLogin: row.is_first_login,
-        connectionType: row.connection_type
+        connectionType: row.connection_type,
+        modules
       }
     });
 

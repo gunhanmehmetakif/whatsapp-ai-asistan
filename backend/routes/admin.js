@@ -14,13 +14,28 @@ const { deleteObject } = require('../services/storageService');
 router.get('/users', verifyToken, isAdmin, async (req, res) => {
   try {
     const result = await pool.query(
-      `SELECT id, user_number, full_name, email, tel, webhook, role, is_active, 
-              is_first_login, connection_type, api_key_prefix, created_at, last_login 
-       FROM users 
+      `SELECT id, user_number, full_name, email, tel, webhook, role, is_active,
+              is_first_login, connection_type, api_key_prefix, created_at, last_login
+       FROM users
        ORDER BY created_at DESC`
     );
 
-    res.json(result.rows);
+    // Her kullanıcıya modüllerini ekle
+    const modulesResult = await pool.query(
+      'SELECT user_id, module_id FROM user_modules ORDER BY user_id'
+    );
+    const modulesMap = {};
+    for (const row of modulesResult.rows) {
+      if (!modulesMap[row.user_id]) modulesMap[row.user_id] = [];
+      modulesMap[row.user_id].push(row.module_id);
+    }
+
+    const users = result.rows.map(user => ({
+      ...user,
+      modules: user.role === 'admin' ? [] : (modulesMap[user.id] || [])
+    }));
+
+    res.json(users);
   } catch (error) {
     console.error('Get users error:', error.message);
     res.status(500).json({ error: 'Kullanıcılar getirilemedi' });
@@ -38,7 +53,7 @@ router.post('/users', verifyToken, isAdmin, [
       return res.status(400).json({ errors: errors.array() });
     }
 
-    const { fullName, email, tel, webhook, role, connection_type } = req.body;
+    const { fullName, email, tel, webhook, role, connection_type, modules } = req.body;
 
     // Email kontrolü
     const emailCheck = await pool.query(
@@ -70,6 +85,19 @@ router.post('/users', verifyToken, isAdmin, [
        RETURNING id, user_number, full_name, email, tel, webhook, role, connection_type, created_at`,
       [userNumber, fullName, email, tel || null, webhook, hashedPassword, role, connType, encryptionKey, apiKeyHash, apiKeyPrefix]
     );
+
+    // Eğer modules parametresi verilmişse, trigger'ın atadığı varsayılanlar yerine bunları kullan
+    const newUserId = result.rows[0].id;
+    if (Array.isArray(modules) && modules.length > 0 && role !== 'admin') {
+      // Trigger varsayılanları zaten atadı, üzerine yaz
+      await pool.query('DELETE FROM user_modules WHERE user_id = $1', [newUserId]);
+      for (const moduleId of modules) {
+        await pool.query(
+          'INSERT INTO user_modules (user_id, module_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+          [newUserId, moduleId]
+        );
+      }
+    }
 
     // Mail gönder (hata olsa bile kullanıcı oluşturulmuş olur)
     try {
@@ -516,6 +544,88 @@ router.get('/audit-logs/export', verifyToken, isAdmin, [
   } catch (error) {
     console.error('Admin audit log export hatası:', error.message);
     res.status(500).json({ error: 'Denetim logları dışa aktarılamadı' });
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// MODÜL YÖNETİMİ
+// ═══════════════════════════════════════════════════════════════════════════
+
+// Tüm modülleri listele (sadece admin)
+router.get('/modules', verifyToken, isAdmin, async (req, res) => {
+  try {
+    const result = await pool.query(
+      'SELECT id, label, icon, sort_order, is_default, created_at FROM modules ORDER BY sort_order'
+    );
+    res.json(result.rows);
+  } catch (error) {
+    console.error('Get modules error:', error.message);
+    res.status(500).json({ error: 'Modüller getirilemedi' });
+  }
+});
+
+// Kullanıcıya modül atama / güncelleme (sadece admin)
+router.put('/users/:id/modules', verifyToken, isAdmin, [
+  body('modules').isArray({ min: 0 }).withMessage('modules bir dizi olmalı'),
+  body('modules.*').isString().withMessage('Modül ID string olmalı'),
+], async (req, res) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    return res.status(400).json({ errors: errors.array() });
+  }
+
+  const userId = parseInt(req.params.id);
+  const { modules } = req.body;
+
+  try {
+    // Kullanıcı var mı?
+    const userCheck = await pool.query('SELECT id, role FROM users WHERE id = $1', [userId]);
+    if (userCheck.rows.length === 0) {
+      return res.status(404).json({ error: 'Kullanıcı bulunamadı' });
+    }
+    if (userCheck.rows[0].role === 'admin') {
+      return res.status(400).json({ error: 'Admin kullanıcılara modül ataması yapılamaz (tüm modüllere erişimi vardır)' });
+    }
+
+    // Gönderilen modül ID'lerinin geçerli olduğunu kontrol et
+    if (modules.length > 0) {
+      const validModules = await pool.query(
+        'SELECT id FROM modules WHERE id = ANY($1)',
+        [modules]
+      );
+      if (validModules.rows.length !== modules.length) {
+        const validIds = validModules.rows.map(r => r.id);
+        const invalid = modules.filter(m => !validIds.includes(m));
+        return res.status(400).json({ error: `Geçersiz modül ID: ${invalid.join(', ')}` });
+      }
+    }
+
+    // Transaction ile mevcut atamaları sil, yenilerini ekle
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM user_modules WHERE user_id = $1', [userId]);
+      for (const moduleId of modules) {
+        await client.query(
+          'INSERT INTO user_modules (user_id, module_id) VALUES ($1, $2)',
+          [userId, moduleId]
+        );
+      }
+      await client.query('COMMIT');
+    } catch (txErr) {
+      await client.query('ROLLBACK');
+      throw txErr;
+    } finally {
+      client.release();
+    }
+
+    // Audit log
+    await logFromRequest(req, ACTIONS.USER_UPDATED, 'user', userId, { updated_fields: ['modules'], modules });
+
+    res.json({ message: 'Modüller güncellendi', modules });
+  } catch (error) {
+    console.error('Update user modules error:', error.message);
+    res.status(500).json({ error: 'Modüller güncellenemedi' });
   }
 });
 

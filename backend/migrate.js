@@ -497,6 +497,63 @@ DROP FUNCTION IF EXISTS update_unread_count(VARCHAR, VARCHAR) CASCADE;
 `,
 
 // ═══════════════════════════════════════════════════════════════════════════
+// 9. MODULES — Multi-panel modül sistemi
+//    Her kullanıcıya hangi modüllerin açık olduğunu yönetir
+// ═══════════════════════════════════════════════════════════════════════════
+`
+CREATE TABLE IF NOT EXISTS modules (
+    id          VARCHAR(50) PRIMARY KEY,
+    label       VARCHAR(100) NOT NULL,
+    icon        VARCHAR(50) DEFAULT 'MessageSquare',
+    sort_order  INTEGER DEFAULT 0,
+    is_default  BOOLEAN DEFAULT false,
+    created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS user_modules (
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    module_id   VARCHAR(50) NOT NULL REFERENCES modules(id) ON DELETE CASCADE,
+    granted_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, module_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_modules_user_id   ON user_modules(user_id);
+CREATE INDEX IF NOT EXISTS idx_user_modules_module_id ON user_modules(module_id);
+
+-- Varsayılan modülleri ekle (yoksa)
+INSERT INTO modules (id, label, icon, sort_order, is_default) VALUES
+    ('chat',  'Sohbet',    'MessageSquare', 1, true),
+    ('queue', 'Sırapiş',   'ListOrdered',   2, false)
+ON CONFLICT (id) DO NOTHING;
+
+-- Mevcut tüm user'lara varsayılan modülleri ata (seed)
+INSERT INTO user_modules (user_id, module_id)
+SELECT u.id, m.id
+FROM users u
+CROSS JOIN modules m
+WHERE m.is_default = true
+  AND u.role = 'user'
+ON CONFLICT (user_id, module_id) DO NOTHING;
+
+-- Trigger: Yeni kullanıcı → varsayılan modülleri otomatik ata
+CREATE OR REPLACE FUNCTION assign_default_modules()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF NEW.role = 'admin' THEN RETURN NEW; END IF;
+    INSERT INTO user_modules (user_id, module_id)
+    SELECT NEW.id, m.id FROM modules m WHERE m.is_default = true
+    ON CONFLICT (user_id, module_id) DO NOTHING;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trigger_assign_default_modules ON users;
+CREATE TRIGGER trigger_assign_default_modules
+    AFTER INSERT ON users FOR EACH ROW
+    EXECUTE FUNCTION assign_default_modules();
+`,
+
+// ═══════════════════════════════════════════════════════════════════════════
 // 8. AUDIT LOGS — KVKK Madde 12 Denetim Kaydı
 //    Kim, ne zaman, hangi oturumdan, ne yaptı?
 // ═══════════════════════════════════════════════════════════════════════════
