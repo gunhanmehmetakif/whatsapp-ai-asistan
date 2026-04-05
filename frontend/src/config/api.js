@@ -55,15 +55,19 @@ function cancelProactiveRefresh() {
  */
 function performRefresh() {
   // Zaten devam eden refresh varsa onu döndür
-  if (refreshInFlight) return refreshInFlight;
+  if (refreshInFlight) {
+    console.log('[auth] performRefresh: in-flight, reusing promise');
+    return refreshInFlight;
+  }
 
   const refreshToken = tokenStorage.getRefresh();
   if (!refreshToken) {
-    // Refresh token yok → oturum ölü
+    console.warn('[auth] performRefresh: refresh token yok → handleAuthFailure');
     handleAuthFailure();
     return Promise.resolve(null);
   }
 
+  console.log('[auth] performRefresh: /auth/refresh-token çağrılıyor');
   refreshInFlight = (async () => {
     try {
       const response = await axios.post(
@@ -88,11 +92,12 @@ function performRefresh() {
       // Bir sonraki proaktif yenilemeyi planla
       scheduleProactiveRefresh(newToken);
 
+      console.log('[auth] performRefresh: OK, yeni token alındı');
       return newToken;
     } catch (err) {
       // Her refresh başarısızlığı session ölümü demek. Network hatası, timeout,
       // 500, 401 — hepsi session'ı öldürür. Kullanıcıyı yarı-ölü state'te bırakmayız.
-      console.warn('[auth] Refresh failed:', err.response?.status || err.message);
+      console.warn('[auth] performRefresh FAILED:', err.response?.status, err.response?.data || err.message);
       handleAuthFailure();
       return null;
     } finally {
@@ -109,7 +114,11 @@ function performRefresh() {
 
 function handleAuthFailure() {
   // Idempotent: birden fazla başarısız refresh paralel gelirse tek toast/redirect
-  if (sessionTerminated) return;
+  if (sessionTerminated) {
+    console.log('[auth] handleAuthFailure: zaten terminated, skip');
+    return;
+  }
+  console.warn('[auth] handleAuthFailure: oturum sonlandırılıyor');
   sessionTerminated = true;
   tokenStorage.clear();
   cancelProactiveRefresh();
@@ -228,19 +237,26 @@ api.interceptors.response.use(
         return Promise.reject(error);
       }
 
+      console.log('[auth] 401 alındı, retry:', originalRequest.url);
       originalRequest._retry = true;
 
       const newToken = await performRefresh();
       if (!newToken) {
-        // Refresh başarısız. 401 aldığımıza göre mevcut token kesin çürük.
-        // Network hatası vs. sebep fark etmez — oturumu kapat ki kullanıcı
-        // login'e atılsın, aksi halde sayfa donmuş gibi görünür.
+        console.warn('[auth] 401 retry: refresh başarısız, session kapatılıyor');
         handleAuthFailure();
         return Promise.reject(error);
       }
 
+      console.log('[auth] 401 retry: yeni token ile tekrar deneniyor');
       originalRequest.headers.Authorization = `Bearer ${newToken}`;
       return api(originalRequest);
+    }
+
+    // 401 ama _retry zaten true → ikinci kez 401 aldık, refresh'e rağmen.
+    // Bu çok kritik: backend newToken'ı reddetmiş demektir (revoked session? clock drift?)
+    if (error.response?.status === 401 && originalRequest?._retry) {
+      console.error('[auth] İKİNCİ 401: retry sonrası da reddedildi, session kapatılıyor', originalRequest.url);
+      handleAuthFailure();
     }
 
     return Promise.reject(error);
