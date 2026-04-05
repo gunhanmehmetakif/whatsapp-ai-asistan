@@ -4,6 +4,7 @@ import { SocketProvider } from './context/SocketContext';
 import ProtectedRoute from './components/ProtectedRoute';
 import ModuleRoute from './components/ModuleRoute';
 import AppShell from './components/AppShell';
+import VersionBadge from './components/VersionBadge';
 import Login from './pages/Login';
 import './App.css';
 import { useState, useEffect, lazy, Suspense } from 'react';
@@ -152,6 +153,7 @@ function App() {
           </Routes>
         </Suspense>
         <UpdateToast />
+        <VersionBadge />
       </BrowserRouter>
     </AuthProvider>
   );
