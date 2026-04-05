@@ -5,7 +5,7 @@ import { useSocket } from '../../context/SocketContext';
 import api, { BASE_API_URL } from '../../config/api';
 import FirstLoginModal from '../../components/FirstLoginModal';
 import { tokenStorage } from '../../utils/tokenStorage';
-import { useAuthToken } from '../../hooks/useAuthToken';
+import { useMediaToken } from '../../hooks/useMediaToken';
 
 // Hooks
 import { useToast } from './hooks/useToast';
@@ -35,8 +35,8 @@ import NewChatModal from './components/NewChatModal';
 const UserDashboard = () => {
   const { user, logout, isFirstLogin } = useAuth();
   const { socket, connected } = useSocket();
-  // Reactive token — auth:token-refreshed event'ine subscribe, otomatik re-render
-  const token = useAuthToken();
+  // Kısa ömürlü media token — dosya URL'leri için (5dk, ana token URL'de taşınmaz)
+  const mediaToken = useMediaToken();
 
   // Core States
   const [people, setPeople] = useState([]);
@@ -194,10 +194,11 @@ const UserDashboard = () => {
   // Secure file download
   const downloadFile = async (fileId, fileName = 'download') => {
     try {
-      // Fresh token oku — closure'daki `token` bir önceki refresh'ten kalmış olabilir.
-      // useAuthToken re-render ediyor ama fetch çağrıldığı anda garanti fresh olsun diye.
+      // Bearer header ile indir — token URL'de taşınmaz
       const freshToken = tokenStorage.get();
-      const response = await fetch(`${BASE_API_URL}/api/messages/file/${fileId}?token=${freshToken}`);
+      const response = await fetch(`${BASE_API_URL}/api/messages/file/${fileId}`, {
+        headers: { 'Authorization': `Bearer ${freshToken}` }
+      });
       if (!response.ok) throw new Error('Download failed');
       const blob = await response.blob();
       const url = window.URL.createObjectURL(blob);
@@ -1276,7 +1277,7 @@ const UserDashboard = () => {
                     messages={messages}
                     loading={loading}
                     messagesContainerRef={messagesContainerRef}
-                    token={token}
+                    token={mediaToken}
                     openImageViewer={imageViewer.openImageViewer}
                     downloadFile={downloadFile}
                     hasMoreMessages={hasMoreMessages}
@@ -1463,7 +1464,7 @@ const UserDashboard = () => {
         setCurrentImageIndex={imageViewer.setCurrentImageIndex}
         setCurrentImage={imageViewer.setCurrentImage}
         downloadFile={downloadFile}
-        token={token}
+        token={mediaToken}
       />
 
       {/* Support Modal */}

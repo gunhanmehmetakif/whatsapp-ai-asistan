@@ -6,44 +6,13 @@ const jwt = require('jsonwebtoken');
 const { body, validationResult } = require('express-validator');
 const pool = require('../config/database');
 const { validatePassword, generateTemporaryPassword } = require('../utils/generators');
-const { verifyToken } = require('../middleware/auth');
+const { verifyToken, getClientIp } = require('../middleware/auth');
 const { sendPasswordResetEmail } = require('../services/emailService');
 const { logFromRequest, logAudit, ACTIONS } = require('../utils/auditLogger');
 
-// ─── Refresh Token Ayarları ─────────────────────────────────────────────
-const ACCESS_TOKEN_EXPIRY = '15m';    // Access token: 15 dakika
-const REFRESH_TOKEN_EXPIRY_DAYS = 90; // Refresh token: 90 gün (sliding window)
-
-// ─── Refresh Token Grace Period Cache ──────────────────────────────────────
-// Aynı refresh token'la 5sn içinde gelen paralel istekler aynı cevabı alır.
-// Bu, frontend'deki multiple refresh caller'larında (socket + api + init)
-// yarış durumlarını backend'de de kapatır. Frontend dedup'a ek güvenlik katmanı.
-const refreshGraceCache = new Map(); // tokenHash → { response, expiresAt }
-const REFRESH_GRACE_MS = 5000;
-
-function getCachedRefresh(tokenHash) {
-  const entry = refreshGraceCache.get(tokenHash);
-  if (!entry) return null;
-  if (entry.expiresAt < Date.now()) {
-    refreshGraceCache.delete(tokenHash);
-    return null;
-  }
-  return entry;
-}
-
-function setCachedRefresh(tokenHash, response) {
-  refreshGraceCache.set(tokenHash, {
-    response,
-    expiresAt: Date.now() + REFRESH_GRACE_MS,
-  });
-  // Basit temizlik: cache 500'ü aşınca eski entry'leri temizle
-  if (refreshGraceCache.size > 500) {
-    const now = Date.now();
-    for (const [k, v] of refreshGraceCache) {
-      if (v.expiresAt < now) refreshGraceCache.delete(k);
-    }
-  }
-}
+// ─── Token & Oturum Ayarları ─────────────────────────────────────────────
+const ACCESS_TOKEN_EXPIRY = '7d';     // Access token: 7 gün (tek token, refresh yok)
+const SESSION_EXPIRY_DAYS = 90;       // Oturum kaydı DB'de 90 gün saklanır
 
 /**
  * User-Agent string'den okunabilir cihaz adı ve türü üret.
@@ -94,51 +63,37 @@ function parseUserAgent(ua) {
   return { name: os ? `${browser} - ${os}` : browser, type };
 }
 
-/** Rastgele refresh token üret */
-function generateRefreshToken() {
-  return crypto.randomBytes(64).toString('hex');
-}
-
-/** Refresh token'ı SHA-256 ile hashle (DB'de hash saklanır) */
-function hashToken(token) {
-  return crypto.createHash('sha256').update(token).digest('hex');
-}
-
-/** Refresh token'ı DB'ye kaydet — oturum ID'sini döndürür */
-async function saveRefreshToken(userId, rawToken, req) {
-  const tokenHash = hashToken(rawToken);
+/** Oturum kaydı oluştur — oturum ID'sini döndürür */
+async function createSession(userId, req) {
   const deviceInfo = req.headers['user-agent'] || '';
-  // Gerçek istemci IP'si (Nginx reverse proxy arkasından)
   const ip = (req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim();
   const { name: deviceName, type: deviceType } = parseUserAgent(deviceInfo);
-  const expiresAt = new Date(Date.now() + REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000);
-
-  // NOT: Toplu revoke YAPMIYORUZ. Multi-tab desteği için her sekmenin kendi
-  // rotating token zincirinin bağımsız yaşamasına izin veriyoruz.
-  // Aynı kullanıcı+UA kombinasyonunda birden fazla aktif token olabilir.
-  // Yalnızca rotation sırasında kullanılan eski token revoke edilir
-  // (bu işlem refresh endpoint'inde yapılıyor).
+  const expiresAt = new Date(Date.now() + SESSION_EXPIRY_DAYS * 24 * 60 * 60 * 1000);
+  // token_hash: oturum kaydı için benzersiz tanımlayıcı (refresh token artık kullanılmıyor)
+  const sessionHash = crypto.randomBytes(32).toString('hex');
 
   const result = await pool.query(
     `INSERT INTO refresh_tokens
        (user_id, token_hash, device_info, device_name, device_type, ip_address, expires_at, last_used_at)
      VALUES ($1, $2, $3, $4, $5, $6, $7, CURRENT_TIMESTAMP)
      RETURNING id`,
-    [userId, tokenHash, deviceInfo, deviceName, deviceType, ip, expiresAt]
+    [userId, sessionHash, deviceInfo, deviceName, deviceType, ip, expiresAt]
   );
 
-  return result.rows[0].id; // oturum (session) ID
+  return result.rows[0].id;
 }
 
-/** Access token oluştur — isteğe bağlı oturum ID'si embed edilir */
-function createAccessToken(user, sessionId = null) {
+/** Access token oluştur — oturum ID'si ve IP zorunlu embed edilir */
+function createAccessToken(user, sessionId, ip) {
+  if (!sessionId) throw new Error('createAccessToken: sessionId zorunlu');
   return jwt.sign(
     {
       id: user.id,
       userNumber: user.user_number,
       role: user.role,
       isFirstLogin: user.is_first_login,
-      ...(sessionId && { sid: sessionId }),
+      sid: sessionId,
+      ip: ip || undefined,
     },
     process.env.JWT_SECRET,
     { expiresIn: ACCESS_TOKEN_EXPIRY }
@@ -268,11 +223,9 @@ router.post('/login', [
       [user.id]
     );
 
-    // Access token (kısa ömürlü)
-    // Refresh token (uzun ömürlü) — oturum ID'si access token'a embed edilir
-    const refreshToken = generateRefreshToken();
-    const sessionId = await saveRefreshToken(user.id, refreshToken, req);
-    const token = createAccessToken(user, sessionId);
+    // Oturum kaydı oluştur ve access token'a embed et
+    const sessionId = await createSession(user.id, req);
+    const token = createAccessToken(user, sessionId, ip);
 
     // Audit log: başarılı giriş
     await logAudit({ userId: user.id, sessionId, action: ACTIONS.LOGIN_SUCCESS, resourceType: 'user', resourceId: String(user.id), details: { role: user.role }, ipAddress: ip, userAgent: req.headers['user-agent'] });
@@ -282,7 +235,6 @@ router.post('/login', [
     res.json({
       message: 'Giriş başarılı',
       token,
-      refreshToken,
       user: {
         id: user.id,
         userNumber: user.user_number,
@@ -356,17 +308,17 @@ router.post('/change-password', verifyToken, [
       [hashedPassword, userId]
     );
 
-    // Yeni refresh token oluştur (şifre değişince tüm eski oturumlar kapatılır)
-    const newRefreshToken = generateRefreshToken();
+    // Şifre değişince tüm eski oturumları kapat, yeni oturum oluştur
     await pool.query(
       `UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = $1 AND revoked_at IS NULL`,
       [userId]
     );
-    const newSessionId = await saveRefreshToken(userId, newRefreshToken, req);
+    const newSessionId = await createSession(userId, req);
 
     // Yeni access token oluştur
+    const ip = getClientIp(req);
     const updatedUser = { ...user, is_first_login: false };
-    const newToken = createAccessToken(updatedUser, newSessionId);
+    const newToken = createAccessToken(updatedUser, newSessionId, ip);
 
     // Audit log: şifre değiştirildi
     await logFromRequest(req, ACTIONS.PASSWORD_CHANGED, 'user', userId, { isFirstLogin: user.is_first_login });
@@ -377,7 +329,6 @@ router.post('/change-password', verifyToken, [
       message: 'Şifre başarıyla değiştirildi',
       isFirstLogin: false,
       token: newToken,
-      refreshToken: newRefreshToken,
       user: {
         id: user.id,
         userNumber: user.user_number,
@@ -463,117 +414,59 @@ router.post('/forgot-password', [
   }
 });
 
-// ─── Refresh Token ile Access Token Yenileme ────────────────────────────
-router.post('/refresh-token', [
-  body('refreshToken').notEmpty().withMessage('Refresh token gerekli')
-], async (req, res) => {
-  try {
-    const errors = validationResult(req);
-    if (!errors.isEmpty()) {
-      return res.status(400).json({ errors: errors.array() });
-    }
-
-    const { refreshToken } = req.body;
-    const tokenHash = hashToken(refreshToken);
-
-    // GRACE PERIOD: Bu token son 5sn içinde rotate edildiyse cached cevabı ver.
-    // Paralel refresh isteklerinde (socket + api + init yarış durumu) hepsine
-    // aynı yeni token setini döndürür, DB'de yarış yaratmaz.
-    const cached = getCachedRefresh(tokenHash);
-    if (cached) {
-      return res.json(cached.response);
-    }
-
-    // DB'de refresh token'ı bul
-    const result = await pool.query(
-      `SELECT rt.*, u.user_number, u.role, u.is_first_login, u.is_active,
-              u.full_name, u.email, u.connection_type
-       FROM refresh_tokens rt
-       JOIN users u ON u.id = rt.user_id
-       WHERE rt.token_hash = $1 AND rt.revoked_at IS NULL AND rt.expires_at > CURRENT_TIMESTAMP`,
-      [tokenHash]
-    );
-
-    if (result.rows.length === 0) {
-      return res.status(401).json({ error: 'Geçersiz veya süresi dolmuş refresh token' });
-    }
-
-    const row = result.rows[0];
-
-    // Kullanıcı aktif mi?
-    if (!row.is_active) {
-      await pool.query(
-        `UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE token_hash = $1`,
-        [tokenHash]
-      );
-      return res.status(401).json({ error: 'Hesap devre dışı' });
-    }
-
-    // Refresh token rotation: eski token'ı iptal et, yenisini oluştur
-    await pool.query(
-      `UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE token_hash = $1`,
-      [tokenHash]
-    );
-    const newRefreshToken = generateRefreshToken();
-    const newSessionId = await saveRefreshToken(row.user_id, newRefreshToken, req);
-
-    // Sliding window: access token'a yeni session_id embed et
-    const newAccessToken = createAccessToken(row, newSessionId);
-    const modules = await getUserModules(row.user_id, row.role);
-
-    const response = {
-      token: newAccessToken,
-      refreshToken: newRefreshToken,
-      user: {
-        id: row.user_id,
-        userNumber: row.user_number,
-        fullName: row.full_name,
-        email: row.email,
-        role: row.role,
-        isFirstLogin: row.is_first_login,
-        connectionType: row.connection_type,
-        modules
-      }
-    };
-
-    // Grace period cache: aynı refresh token'la gelen paralel isteklere aynı cevabı ver
-    setCachedRefresh(tokenHash, response);
-
-    res.json(response);
-
-  } catch (error) {
-    console.error('Refresh token error:', error.message);
-    res.status(500).json({ error: 'Token yenileme sırasında bir hata oluştu' });
-  }
+// ─── Refresh Token endpoint (devre dışı — artık tek uzun ömürlü token kullanılıyor) ───
+// Eski client'larda uyumluluk için 400 dönüyor.
+router.post('/refresh-token', (req, res) => {
+  res.status(400).json({ error: 'Refresh token artık kullanılmıyor. Lütfen tekrar giriş yapın.' });
 });
 
-// ─── Logout — Refresh token iptal ────────────────────────────────────────
-router.post('/logout', async (req, res) => {
+// ─── Media Token — dosya URL'leri için kısa ömürlü token ────────────────
+// img/video/audio src attribute'ları Bearer header kullanamaz, query string zorunlu.
+// Ana 7 günlük token'ı URL'de taşımak güvenlik riski → 5 dakikalık özel media token.
+router.get('/media-token', verifyToken, (req, res) => {
+  const ip = getClientIp(req);
+  const mediaToken = jwt.sign(
+    { id: req.user.id, purpose: 'media', ip },
+    process.env.JWT_SECRET,
+    { expiresIn: '5m' }
+  );
+  res.json({ token: mediaToken });
+});
+
+// ─── Logout — JWT'deki session ID ile oturumu kapat ─────────────────────
+const rateLimit = require('express-rate-limit');
+const logoutLimiter = rateLimit({
+  windowMs: 1 * 60 * 1000,
+  max: 10,
+  message: { error: 'Çok fazla çıkış isteği. Lütfen bir dakika bekleyin.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: { trustProxy: false }
+});
+
+router.post('/logout', logoutLimiter, async (req, res) => {
   try {
-    const { refreshToken } = req.body;
-
-    if (refreshToken) {
-      const tokenHash = hashToken(refreshToken);
-      await pool.query(
-        `UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE token_hash = $1`,
-        [tokenHash]
-      );
-    }
-
-    // Audit log: çıkış
     const ip = (req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim();
-    try {
-      const token = req.headers.authorization?.replace('Bearer ', '');
-      if (token) {
+    const token = req.headers.authorization?.replace('Bearer ', '');
+
+    if (token) {
+      try {
         const decoded = jwt.verify(token, process.env.JWT_SECRET);
+        // Session ID varsa o oturumu kapat
+        if (decoded.sid) {
+          await pool.query(
+            `UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE id = $1 AND revoked_at IS NULL`,
+            [decoded.sid]
+          );
+        }
         await logAudit({ userId: decoded.id, sessionId: decoded.sid, action: ACTIONS.LOGOUT, ipAddress: ip, userAgent: req.headers['user-agent'] });
-      }
-    } catch (_) { /* token geçersizse bile çıkışa izin ver */ }
+      } catch (_) { /* token geçersizse bile çıkışa izin ver */ }
+    }
 
     res.json({ message: 'Çıkış başarılı' });
   } catch (error) {
     console.error('Logout error:', error.message);
-    res.json({ message: 'Çıkış başarılı' }); // Hata olsa bile çıkış kabul et
+    res.json({ message: 'Çıkış başarılı' });
   }
 });
 

@@ -1,7 +1,7 @@
 import { createContext, useState, useContext, useEffect, useRef } from 'react';
 import { io } from 'socket.io-client';
 import { useAuth } from './AuthContext';
-import { BASE_API_URL, performRefresh } from '../config/api';
+import { BASE_API_URL } from '../config/api';
 import { tokenStorage } from '../utils/tokenStorage';
 
 const SocketContext = createContext(null);
@@ -11,6 +11,7 @@ export const SocketProvider = ({ children }) => {
   const [connected, setConnected] = useState(false);
   const { user, logout } = useAuth();
   const socketRef = useRef(null);
+  const authRetryRef = useRef(0);
 
   useEffect(() => {
     if (!user) {
@@ -21,13 +22,11 @@ export const SocketProvider = ({ children }) => {
         setSocket(null);
         setConnected(false);
       }
+      authRetryRef.current = 0;
       return;
     }
 
     // Socket.IO v4 auth callback: her (re)connection denemesinde çağrılır.
-    // Bu sayede token reconnect sırasında fresh olur, closure'a takılmaz.
-    // Stale token ile bağlanma imkansız — backend doğrulaması her zaman
-    // güncel token'la yapılır.
     const newSocket = io(BASE_API_URL, {
       auth: (cb) => {
         const freshToken = tokenStorage.get();
@@ -43,26 +42,24 @@ export const SocketProvider = ({ children }) => {
 
     newSocket.on('connect', () => {
       setConnected(true);
+      authRetryRef.current = 0; // Başarılı bağlantıda sayacı sıfırla
     });
 
     newSocket.on('disconnect', () => {
       setConnected(false);
     });
 
-    // Token süresi dolmuş → merkezi performRefresh kullan (tek dedup havuzu)
-    newSocket.on('connect_error', async (error) => {
+    // Auth hatası: 3 ardışık denemeden sonra oturumu sonlandır.
+    // Geçici ağ sorunları / backend restart'ları için tolerans tanır.
+    newSocket.on('connect_error', (error) => {
       setConnected(false);
       if (error.message?.includes('Authentication')) {
-        // Kendi refresh'imizi yapmıyoruz — api.js'teki performRefresh hem dedup'lı
-        // hem de backend grace cache'ine uyumlu. Yarış durumu yok.
-        const newToken = await performRefresh();
-        if (!newToken) {
-          // performRefresh null dönerse handleAuthFailure çoktan tetiklendi,
-          // session-expired event yayınlandı. Burada ek bir şey yapmıyoruz.
-          return;
+        authRetryRef.current += 1;
+        if (authRetryRef.current >= 3) {
+          authRetryRef.current = 0;
+          window.dispatchEvent(new CustomEvent('auth:session-expired'));
         }
-        // Auth callback reconnect'te otomatik fresh token okur — manuel set gereksiz.
-        newSocket.connect();
+        // Socket.IO otomatik reconnect yapacak (reconnectionAttempts: Infinity)
       }
     });
 
@@ -85,18 +82,9 @@ export const SocketProvider = ({ children }) => {
 
     setSocket(newSocket);
 
-    // Proaktif token yenilemesinde socket'e yeni token'ı bildir
-    const handleTokenRefreshed = (e) => {
-      const { token: newToken } = e.detail || {};
-      if (!newToken || !socketRef.current) return;
-      socketRef.current.emit('auth:reauth', { token: newToken });
-    };
-    window.addEventListener('auth:token-refreshed', handleTokenRefreshed);
-
     return () => {
       newSocket.close();
       socketRef.current = null;
-      window.removeEventListener('auth:token-refreshed', handleTokenRefreshed);
     };
   }, [user]);
 

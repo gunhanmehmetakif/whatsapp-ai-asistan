@@ -1,5 +1,5 @@
 import { createContext, useState, useContext, useEffect, useCallback } from 'react';
-import api, { scheduleProactiveRefresh, cancelProactiveRefresh, performRefresh, resetSessionFlag } from '../config/api';
+import api, { resetSessionFlag } from '../config/api';
 import { tokenStorage } from '../utils/tokenStorage';
 import SessionToast from '../components/SessionToast';
 
@@ -13,82 +13,58 @@ export const AuthProvider = ({ children }) => {
   // Oturumu tamamen temizle
   const clearSession = useCallback(() => {
     tokenStorage.clear();
-    cancelProactiveRefresh();
     setUser(null);
   }, []);
 
   useEffect(() => {
     const initAuth = async () => {
-      // Önce senkron localStorage kontrolü (anında, IndexedDB beklemeye gerek yok)
+      // Önce senkron localStorage kontrolü
       const token = tokenStorage.get();
-      const refreshToken = tokenStorage.getRefresh();
       const storedUser = tokenStorage.getUser();
 
-      // Hiçbir token yoksa → giriş yapılmamış, direkt login göster
-      if (!token && !refreshToken && !storedUser) {
+      // Token yoksa → giriş yapılmamış
+      if (!token && !storedUser) {
         setLoading(false);
         return;
       }
 
-      // Token var → IndexedDB'den restore et (mobil PWA'da LS temizlenmiş olabilir)
+      // IndexedDB'den restore et (mobil PWA'da LS temizlenmiş olabilir)
       await tokenStorage.restore();
 
-      // Restore sonrası tekrar oku (IndexedDB'den geri gelmiş olabilir)
       const restoredToken = tokenStorage.get();
-      const restoredRefresh = tokenStorage.getRefresh();
       const restoredUser = tokenStorage.getUser();
     
       if (restoredUser && restoredToken) {
-        // Önce localStorage'dan yükle (hızlı render)
+        // localStorage'dan yükle (hızlı render)
         try {
           setUser(JSON.parse(restoredUser));
         } catch {
           // JSON parse hatası
         }
 
-        // Sonra backend'den taze veri çek
+        // Backend'den taze veri çek
         try {
           const res = await api.get('/auth/me');
           tokenStorage.setUser(res.data);
           setUser(res.data);
-          // Proaktif token yenilemeyi başlat
-          scheduleProactiveRefresh(restoredToken);
         } catch (err) {
-          // 401/403: interceptor refresh denedi, başarısızsa buraya düşer
-          // Her iki durumda da token geçersiz → oturumu temizle
+          // 401/403: token geçersiz → oturumu temizle
           if (err.response?.status === 401 || err.response?.status === 403) {
             clearSession();
           }
         } finally {
           setLoading(false);
         }
-      } else if (restoredRefresh) {
-        // Access token yok ama refresh token var → merkezi refresh pipeline kullan.
-        // performRefresh hem storage'a yazar, hem scheduleProactiveRefresh çağırır,
-        // hem hata durumunda handleAuthFailure'ı tetikler.
-        const newToken = await performRefresh();
-        if (newToken) {
-          const freshUser = tokenStorage.getUser();
-          if (freshUser) {
-            try {
-              setUser(JSON.parse(freshUser));
-            } catch {
-              clearSession();
-            }
-          }
-        }
-        // performRefresh null dönerse handleAuthFailure auth:session-expired yayınladı,
-        // listener clearSession'ı çağıracak (aşağıda attach ediliyor).
-        setLoading(false);
       } else {
+        // Token yok → giriş yapılmamış
+        clearSession();
         setLoading(false);
       }
     };
 
     initAuth();
 
-    // api.js interceptor'dan gelen oturum süresi doldu event'i.
-    // Önce toast göster (1.5sn), sonra session temizlensin → ProtectedRoute redirect.
+    // api.js interceptor'dan gelen oturum sona erdi event'i
     let expireTimer = null;
     const handleSessionExpired = () => {
       setSessionToast('Oturumunuz sona erdi. Tekrar giriş yapmanız gerekiyor.');
@@ -105,18 +81,14 @@ export const AuthProvider = ({ children }) => {
   }, [clearSession]);
 
   const login = async (userNumber, password) => {
-    // Önceki oturumun termination kilidini aç (aksi halde handleAuthFailure
-    // tekrar tetiklenmez ve yeni oturumda sorun çıkar)
     resetSessionFlag();
 
     const response = await api.post('/auth/login', { userNumber, password });
-    const { token, refreshToken, user: userData } = response.data;
+    const { token, user: userData } = response.data;
 
     tokenStorage.set(token);
-    tokenStorage.setRefresh(refreshToken);
     tokenStorage.setUser(userData);
     setUser(userData);
-    scheduleProactiveRefresh(token);
 
     return userData;
   };
@@ -127,11 +99,10 @@ export const AuthProvider = ({ children }) => {
       newPassword 
     });
     
-    const { token, refreshToken, user: userData } = response.data;
+    const { token, user: userData } = response.data;
     
     if (token && userData) {
       tokenStorage.set(token);
-      if (refreshToken) tokenStorage.setRefresh(refreshToken);
       tokenStorage.setUser(userData);
       setUser(userData);
     }
@@ -140,12 +111,8 @@ export const AuthProvider = ({ children }) => {
   };
 
   const logout = async () => {
-    // Backend'de refresh token'ı iptal et
     try {
-      const refreshToken = tokenStorage.getRefresh();
-      if (refreshToken) {
-        await api.post('/auth/logout', { refreshToken });
-      }
+      await api.post('/auth/logout');
     } catch {
       // Çıkış hatası olsa bile devam et
     }

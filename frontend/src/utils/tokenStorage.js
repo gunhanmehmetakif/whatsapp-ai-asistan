@@ -8,9 +8,7 @@
  * Kullanım:
  *   tokenStorage.set('access_token_value')
  *   tokenStorage.get() → 'access_token_value'
- *   tokenStorage.setRefresh('refresh_token_value')
- *   tokenStorage.getRefresh() → 'refresh_token_value'
- *   tokenStorage.clear() → her iki token'ı siler
+ *   tokenStorage.clear() → token ve user bilgisini siler
  */
 
 const DB_NAME = 'sohbet_auth';
@@ -95,7 +93,6 @@ export const tokenStorage = {
   /** localStorage boşsa IndexedDB'den restore et (uygulama başlangıcında çağrılır) */
   async restore() {
     const lsToken = this.get();
-    const lsRefresh = this.getRefresh();
     const lsUser = this.getUser();
 
     let restored = false;
@@ -104,14 +101,6 @@ export const tokenStorage = {
       const idbToken = await idbGet('token');
       if (idbToken) {
         try { localStorage.setItem('token', idbToken); } catch { /* */ }
-        restored = true;
-      }
-    }
-
-    if (!lsRefresh) {
-      const idbRefresh = await idbGet('refreshToken');
-      if (idbRefresh) {
-        try { localStorage.setItem('refreshToken', idbRefresh); } catch { /* */ }
         restored = true;
       }
     }
@@ -125,20 +114,6 @@ export const tokenStorage = {
     }
 
     return restored;
-  },
-
-  // ── Refresh Token ──
-  setRefresh(token) {
-    try { localStorage.setItem('refreshToken', token); } catch { /* */ }
-    idbSet('refreshToken', token);
-  },
-
-  getRefresh() {
-    try {
-      return localStorage.getItem('refreshToken');
-    } catch {
-      return null;
-    }
   },
 
   // ── User (JSON string) ──
@@ -160,7 +135,7 @@ export const tokenStorage = {
   clear() {
     try {
       localStorage.removeItem('token');
-      localStorage.removeItem('refreshToken');
+      localStorage.removeItem('refreshToken'); // eski kalıntı temizliği
       localStorage.removeItem('user');
     } catch { /* */ }
     idbDelete('token');
