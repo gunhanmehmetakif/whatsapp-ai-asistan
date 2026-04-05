@@ -9,10 +9,12 @@ import api from '../../../config/api';
  */
 export const usePushNotifications = (token) => {
   const subscriptionRef = useRef(null);
+  const subscribedRef = useRef(false); // Bir kez başarılı abonelik sonrası tekrar çağırma
 
   const subscribeToPush = useCallback(async () => {
     if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
     if (!token) return;
+    if (subscribedRef.current) return; // zaten abone
 
     try {
       // 1. VAPID public key al
@@ -43,6 +45,7 @@ export const usePushNotifications = (token) => {
         keys: sub.keys,
       });
 
+      subscribedRef.current = true;
       console.log('✅ Push aboneliği aktif');
     } catch (err) {
       // Kullanıcı izin vermediyse veya SW yoksa sessizce geç

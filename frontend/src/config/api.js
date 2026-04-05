@@ -27,12 +27,46 @@ function decodeJwt(token) {
 
 // ─── Proaktif Token Yenileme ──────────────────────────────────────────
 let proactiveRefreshTimer = null;
+let proactiveRefreshInFlight = null; // Aynı anda birden fazla refresh'i engelle
 
 function cancelProactiveRefresh() {
   if (proactiveRefreshTimer) {
     clearTimeout(proactiveRefreshTimer);
     proactiveRefreshTimer = null;
   }
+}
+
+/**
+ * Refresh token kullanarak access token'ı yenile.
+ * Paralel çağrıları tek bir promise'a birleştirir → rotating refresh token yarışını önler.
+ */
+async function performRefresh() {
+  if (proactiveRefreshInFlight) return proactiveRefreshInFlight;
+
+  const refreshToken = tokenStorage.getRefresh();
+  if (!refreshToken) return null;
+
+  proactiveRefreshInFlight = (async () => {
+    try {
+      const response = await axios.post(`${API_URL}/auth/refresh-token`, { refreshToken });
+      const { token: newToken, refreshToken: newRefreshToken, user } = response.data;
+
+      tokenStorage.set(newToken);
+      tokenStorage.setRefresh(newRefreshToken);
+      if (user) tokenStorage.setUser(user);
+
+      // Socket.IO'ya yeni token'ı bildir
+      window.dispatchEvent(new CustomEvent('auth:token-refreshed', { detail: { token: newToken } }));
+
+      // Bir sonraki proaktif yenilemeyi planla
+      scheduleProactiveRefresh(newToken);
+      return newToken;
+    } finally {
+      proactiveRefreshInFlight = null;
+    }
+  })();
+
+  return proactiveRefreshInFlight;
 }
 
 /**
@@ -49,28 +83,38 @@ function scheduleProactiveRefresh(token) {
 
   if (refreshInMs <= 0) return; // Zaten çok geç, reactive refresh devreye girer
 
-  proactiveRefreshTimer = setTimeout(async () => {
-    const refreshToken = tokenStorage.getRefresh();
-    if (!refreshToken) return;
-
-    try {
-      const response = await axios.post(`${API_URL}/auth/refresh-token`, { refreshToken });
-      const { token: newToken, refreshToken: newRefreshToken, user } = response.data;
-
-      tokenStorage.set(newToken);
-      tokenStorage.setRefresh(newRefreshToken);
-      if (user) tokenStorage.setUser(user);
-
-      // Socket.IO'ya yeni token'ı bildir
-      window.dispatchEvent(new CustomEvent('auth:token-refreshed', { detail: { token: newToken } }));
-
-      // Bir sonraki proaktif yenilemeyi planla
-      scheduleProactiveRefresh(newToken);
-    } catch {
+  proactiveRefreshTimer = setTimeout(() => {
+    performRefresh().catch(() => {
       // Proaktif yenileme başarısız → reaktif (interceptor) devreye girecek
-    }
+    });
   }, refreshInMs);
 }
+
+/**
+ * Sekme arka plana gittiğinde setTimeout throttle olur ve proaktif refresh
+ * zamanında çalışmayabilir. Sekme tekrar görünür olduğunda token'ı kontrol et,
+ * süresi dolmuşsa veya yakında dolacaksa hemen yenile.
+ */
+function setupVisibilityRefresh() {
+  if (typeof document === 'undefined') return;
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+
+    const token = tokenStorage.get();
+    if (!token) return;
+    const decoded = decodeJwt(token);
+    if (!decoded || !decoded.exp) return;
+
+    const expiresInMs = decoded.exp * 1000 - Date.now();
+    // 2 dk'dan az kaldıysa (veya süresi dolmuşsa) hemen yenile
+    if (expiresInMs < 2 * 60 * 1000) {
+      performRefresh().catch(() => {});
+    }
+  });
+}
+
+// Modül yüklenir yüklenmez visibility listener'ı kur
+setupVisibilityRefresh();
 
 export { scheduleProactiveRefresh, cancelProactiveRefresh };
 
@@ -141,28 +185,13 @@ api.interceptors.response.use(
       }
 
       try {
-        const response = await axios.post(`${API_URL}/auth/refresh-token`, {
-          refreshToken,
-        });
-
-        const { token: newToken, refreshToken: newRefreshToken, user } = response.data;
-
-        // Yeni tokenları kaydet
-        tokenStorage.set(newToken);
-        tokenStorage.setRefresh(newRefreshToken);
-        if (user) {
-          tokenStorage.setUser(user);
-        }
+        // performRefresh paralel çağrıları birleştirir — rotating refresh token yarışını önler
+        const newToken = await performRefresh();
+        if (!newToken) throw new Error('Refresh token döndürülemedi');
 
         // Bekleyen istekleri yeni token ile tekrar gönder
         processQueue(null, newToken);
         isRefreshing = false;
-
-        // Socket.IO'ya yeni token'ı bildir
-        window.dispatchEvent(new CustomEvent('auth:token-refreshed', { detail: { token: newToken } }));
-
-        // Proaktif yenilemeyi yeniden planla
-        scheduleProactiveRefresh(newToken);
 
         // Orijinal isteği yeni token ile tekrar gönder
         originalRequest.headers.Authorization = `Bearer ${newToken}`;
