@@ -25,9 +25,19 @@ function decodeJwt(token) {
   }
 }
 
-// ─── Proaktif Token Yenileme ──────────────────────────────────────────
+// Token ne zaman süresi dolacak? (ms cinsinden. null = token yok/geçersiz)
+function getTokenRemainingMs(token) {
+  const decoded = decodeJwt(token);
+  if (!decoded || !decoded.exp) return null;
+  return decoded.exp * 1000 - Date.now();
+}
+
+// ─── Merkezi Refresh Pipeline ─────────────────────────────────────────
+// Tüm refresh istekleri buradan geçer. Rotating refresh token + concurrent
+// request storm yarışlarını engellemek için aynı anda en fazla 1 refresh
+// yapılır. Paralel çağrılar aynı promise'a bağlanır.
 let proactiveRefreshTimer = null;
-let proactiveRefreshInFlight = null; // Aynı anda birden fazla refresh'i engelle
+let refreshInFlight = null; // Promise<string|null> | null
 
 function cancelProactiveRefresh() {
   if (proactiveRefreshTimer) {
@@ -37,19 +47,35 @@ function cancelProactiveRefresh() {
 }
 
 /**
- * Refresh token kullanarak access token'ı yenile.
- * Paralel çağrıları tek bir promise'a birleştirir → rotating refresh token yarışını önler.
+ * Refresh token kullanarak yeni access token al.
+ * - Aynı anda birden fazla çağrı olursa hepsi tek bir gerçek isteğe birleşir.
+ * - Başarısızsa oturum temizlenir ve session-expired event'i fırlatılır.
+ * - Başarılıysa yeni token döner ve storage güncellenir.
  */
-async function performRefresh() {
-  if (proactiveRefreshInFlight) return proactiveRefreshInFlight;
+function performRefresh() {
+  // Zaten devam eden refresh varsa onu döndür
+  if (refreshInFlight) return refreshInFlight;
 
   const refreshToken = tokenStorage.getRefresh();
-  if (!refreshToken) return null;
+  if (!refreshToken) {
+    // Refresh token yok → oturum ölü
+    handleAuthFailure();
+    return Promise.resolve(null);
+  }
 
-  proactiveRefreshInFlight = (async () => {
+  refreshInFlight = (async () => {
     try {
-      const response = await axios.post(`${API_URL}/auth/refresh-token`, { refreshToken });
+      const response = await axios.post(
+        `${API_URL}/auth/refresh-token`,
+        { refreshToken },
+        { timeout: 15000 }
+      );
+
       const { token: newToken, refreshToken: newRefreshToken, user } = response.data;
+
+      if (!newToken || !newRefreshToken) {
+        throw new Error('Refresh response eksik token alanları içeriyor');
+      }
 
       tokenStorage.set(newToken);
       tokenStorage.setRefresh(newRefreshToken);
@@ -60,13 +86,33 @@ async function performRefresh() {
 
       // Bir sonraki proaktif yenilemeyi planla
       scheduleProactiveRefresh(newToken);
+
       return newToken;
+    } catch (err) {
+      // Refresh başarısız — oturum ölmüş olabilir
+      const status = err.response?.status;
+      if (status === 401 || status === 403 || status === 400) {
+        // Backend refresh token'ı kesin reddetti → oturumu temizle
+        handleAuthFailure();
+      }
+      // Network hatası vs. durumunda oturumu silmiyoruz; çağıran null alır ve kendi yolunu bulur
+      return null;
     } finally {
-      proactiveRefreshInFlight = null;
+      // Küçük bir gecikmeyle null'la: hemen ardından gelen request'ler aynı
+      // (yeni) token ile gitsin, yeni bir refresh tetiklemesin.
+      setTimeout(() => {
+        refreshInFlight = null;
+      }, 0);
     }
   })();
 
-  return proactiveRefreshInFlight;
+  return refreshInFlight;
+}
+
+function handleAuthFailure() {
+  tokenStorage.clear();
+  cancelProactiveRefresh();
+  window.dispatchEvent(new CustomEvent('auth:session-expired'));
 }
 
 /**
@@ -75,140 +121,104 @@ async function performRefresh() {
  */
 function scheduleProactiveRefresh(token) {
   cancelProactiveRefresh();
-  const decoded = decodeJwt(token);
-  if (!decoded || !decoded.exp) return;
+  const remainingMs = getTokenRemainingMs(token);
+  if (remainingMs === null) return;
 
-  const expiresInMs = decoded.exp * 1000 - Date.now();
-  const refreshInMs = expiresInMs - 2 * 60 * 1000; // 2 dk önce
-
-  if (refreshInMs <= 0) return; // Zaten çok geç, reactive refresh devreye girer
+  const refreshInMs = remainingMs - 2 * 60 * 1000; // 2 dk önce
+  if (refreshInMs <= 0) return; // Zaten çok geç; bir sonraki isteğin request interceptor'ı halleder
 
   proactiveRefreshTimer = setTimeout(() => {
-    performRefresh().catch(() => {
-      // Proaktif yenileme başarısız → reaktif (interceptor) devreye girecek
-    });
+    performRefresh().catch(() => {});
   }, refreshInMs);
 }
 
 /**
- * Sekme arka plana gittiğinde setTimeout throttle olur ve proaktif refresh
- * zamanında çalışmayabilir. Sekme tekrar görünür olduğunda token'ı kontrol et,
- * süresi dolmuşsa veya yakında dolacaksa hemen yenile.
+ * Sekme arka plana gittiğinde setTimeout throttle olur. Sekme tekrar görünür
+ * olduğunda token yakın vadede dolacaksa (<2 dk) hemen yenile.
  */
 function setupVisibilityRefresh() {
   if (typeof document === 'undefined') return;
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') return;
-
     const token = tokenStorage.get();
     if (!token) return;
-    const decoded = decodeJwt(token);
-    if (!decoded || !decoded.exp) return;
-
-    const expiresInMs = decoded.exp * 1000 - Date.now();
-    // 2 dk'dan az kaldıysa (veya süresi dolmuşsa) hemen yenile
-    if (expiresInMs < 2 * 60 * 1000) {
+    const remainingMs = getTokenRemainingMs(token);
+    if (remainingMs !== null && remainingMs < 2 * 60 * 1000) {
       performRefresh().catch(() => {});
     }
   });
 }
 
-// Modül yüklenir yüklenmez visibility listener'ı kur
 setupVisibilityRefresh();
 
 export { scheduleProactiveRefresh, cancelProactiveRefresh };
 
-// ─── Request interceptor — Token ekleme ────────────────────────────────
+// ─── Request interceptor — Proaktif gating + Token ekleme ─────────────
+// Önemli: 401-retry patternine güvenmek yerine, istek atılmadan ÖNCE
+// token tazeliğini kontrol ediyoruz. Token süresi dolmuşsa veya 30s'den
+// az kaldıysa önce refresh bitsin, sonra istek fresh token ile gitsin.
+// Bu, rotating refresh token yarışlarını ve 401 kaskadını kökünden siler.
 api.interceptors.request.use(
-  (config) => {
-    const token = tokenStorage.get();
+  async (config) => {
+    // Refresh endpoint'inin kendisi için gating yapma — sonsuz döngü olur
+    if (config.url?.includes('/auth/refresh-token') || config.url?.includes('/auth/login')) {
+      return config;
+    }
+
+    let token = tokenStorage.get();
+    const remainingMs = token ? getTokenRemainingMs(token) : null;
+
+    // Token yok ama refresh token varsa → önce refresh (auth restore)
+    // Token var ama <30s kaldı veya süresi dolmuş → önce refresh
+    const needsRefresh =
+      (token && (remainingMs === null || remainingMs < 30 * 1000)) ||
+      (!token && tokenStorage.getRefresh());
+
+    if (needsRefresh) {
+      const newToken = await performRefresh();
+      if (newToken) {
+        token = newToken;
+      } else {
+        // Refresh başarısız — token yine de (varsa) eklenecek, 401 alırsa handleAuthFailure zaten çalıştı
+        token = tokenStorage.get();
+      }
+    }
+
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
     }
     return config;
   },
-  (error) => {
-    return Promise.reject(error);
-  }
+  (error) => Promise.reject(error)
 );
 
-// ─── Response interceptor — 401'de otomatik refresh ────────────────────
-let isRefreshing = false;
-let failedQueue = [];
-
-const processQueue = (error, token = null) => {
-  failedQueue.forEach(({ resolve, reject }) => {
-    if (error) {
-      reject(error);
-    } else {
-      resolve(token);
-    }
-  });
-  failedQueue = [];
-};
-
+// ─── Response interceptor — Safety net (yarış durumlarında 401) ──────
+// Proaktif gating %99'u halleder. Yine de paralel refresh / clock drift
+// gibi kenar durumlar için bir kez daha deneme hakkı bırakıyoruz.
 api.interceptors.response.use(
   (response) => response,
   async (error) => {
     const originalRequest = error.config;
 
-    // 401 ve henüz retry edilmemişse → refresh token dene
-    if (error.response?.status === 401 && !originalRequest._retry) {
-      // refresh-token ve login endpoint'leri için refresh deneme
-      if (originalRequest.url?.includes('/auth/refresh-token') || 
-          originalRequest.url?.includes('/auth/login')) {
+    if (error.response?.status === 401 && originalRequest && !originalRequest._retry) {
+      // Refresh/login endpoint'lerinde retry yapma
+      if (
+        originalRequest.url?.includes('/auth/refresh-token') ||
+        originalRequest.url?.includes('/auth/login')
+      ) {
         return Promise.reject(error);
-      }
-
-      if (isRefreshing) {
-        // Başka bir refresh isteği zaten devam ediyor, kuyruğa ekle
-        return new Promise((resolve, reject) => {
-          failedQueue.push({ resolve, reject });
-        }).then((token) => {
-          originalRequest.headers.Authorization = `Bearer ${token}`;
-          return api(originalRequest);
-        });
       }
 
       originalRequest._retry = true;
-      isRefreshing = true;
 
-      const refreshToken = tokenStorage.getRefresh();
-      if (!refreshToken) {
-        isRefreshing = false;
-        processQueue(error);
-        // Refresh token yok → oturum ölü, login'e yönlendir
-        tokenStorage.clear();
-        cancelProactiveRefresh();
-        window.dispatchEvent(new CustomEvent('auth:session-expired'));
+      const newToken = await performRefresh();
+      if (!newToken) {
+        // handleAuthFailure içeride zaten çağrıldı (401/403/400 ise)
         return Promise.reject(error);
       }
 
-      try {
-        // performRefresh paralel çağrıları birleştirir — rotating refresh token yarışını önler
-        const newToken = await performRefresh();
-        if (!newToken) throw new Error('Refresh token döndürülemedi');
-
-        // Bekleyen istekleri yeni token ile tekrar gönder
-        processQueue(null, newToken);
-        isRefreshing = false;
-
-        // Orijinal isteği yeni token ile tekrar gönder
-        originalRequest.headers.Authorization = `Bearer ${newToken}`;
-        return api(originalRequest);
-      } catch (refreshError) {
-        processQueue(refreshError);
-        isRefreshing = false;
-
-        // Refresh token da geçersiz → oturumu temizle
-        tokenStorage.clear();
-        cancelProactiveRefresh();
-
-        // AuthContext'in oturumu kapatmasını tetikle (custom event)
-        window.dispatchEvent(new CustomEvent('auth:session-expired'));
-
-        return Promise.reject(refreshError);
-      }
+      originalRequest.headers.Authorization = `Bearer ${newToken}`;
+      return api(originalRequest);
     }
 
     return Promise.reject(error);
