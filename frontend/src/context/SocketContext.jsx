@@ -1,8 +1,7 @@
 import { createContext, useState, useContext, useEffect, useRef } from 'react';
 import { io } from 'socket.io-client';
-import axios from 'axios';
 import { useAuth } from './AuthContext';
-import { BASE_API_URL } from '../config/api';
+import { BASE_API_URL, performRefresh } from '../config/api';
 import { tokenStorage } from '../utils/tokenStorage';
 
 const SocketContext = createContext(null);
@@ -25,10 +24,15 @@ export const SocketProvider = ({ children }) => {
       return;
     }
 
-    const token = tokenStorage.get();
-
+    // Socket.IO v4 auth callback: her (re)connection denemesinde çağrılır.
+    // Bu sayede token reconnect sırasında fresh olur, closure'a takılmaz.
+    // Stale token ile bağlanma imkansız — backend doğrulaması her zaman
+    // güncel token'la yapılır.
     const newSocket = io(BASE_API_URL, {
-      auth: { token },
+      auth: (cb) => {
+        const freshToken = tokenStorage.get();
+        cb({ token: freshToken });
+      },
       transports: ['websocket', 'polling'],
       reconnectionAttempts: Infinity,
       reconnectionDelay: 1000,
@@ -45,28 +49,20 @@ export const SocketProvider = ({ children }) => {
       setConnected(false);
     });
 
-    // Token süresi dolmuş → refresh token ile yenile, socket'i yeniden bağla
+    // Token süresi dolmuş → merkezi performRefresh kullan (tek dedup havuzu)
     newSocket.on('connect_error', async (error) => {
       setConnected(false);
       if (error.message?.includes('Authentication')) {
-        const refreshToken = tokenStorage.getRefresh();
-        if (!refreshToken) {
-          window.dispatchEvent(new CustomEvent('auth:session-expired'));
+        // Kendi refresh'imizi yapmıyoruz — api.js'teki performRefresh hem dedup'lı
+        // hem de backend grace cache'ine uyumlu. Yarış durumu yok.
+        const newToken = await performRefresh();
+        if (!newToken) {
+          // performRefresh null dönerse handleAuthFailure çoktan tetiklendi,
+          // session-expired event yayınlandı. Burada ek bir şey yapmıyoruz.
           return;
         }
-        try {
-          const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000/api';
-          const response = await axios.post(`${API_URL}/auth/refresh-token`, { refreshToken });
-          const { token: newToken, refreshToken: newRefreshToken, user: userData } = response.data;
-          tokenStorage.set(newToken);
-          tokenStorage.setRefresh(newRefreshToken);
-          if (userData) tokenStorage.setUser(userData);
-          // Yeni token ile socket'i yeniden bağla
-          newSocket.auth.token = newToken;
-          newSocket.connect();
-        } catch {
-          window.dispatchEvent(new CustomEvent('auth:session-expired'));
-        }
+        // Auth callback reconnect'te otomatik fresh token okur — manuel set gereksiz.
+        newSocket.connect();
       }
     });
 

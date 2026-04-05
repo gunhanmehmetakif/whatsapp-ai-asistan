@@ -38,6 +38,7 @@ function getTokenRemainingMs(token) {
 // yapılır. Paralel çağrılar aynı promise'a bağlanır.
 let proactiveRefreshTimer = null;
 let refreshInFlight = null; // Promise<string|null> | null
+let sessionTerminated = false; // handleAuthFailure idempotent guard
 
 function cancelProactiveRefresh() {
   if (proactiveRefreshTimer) {
@@ -89,13 +90,10 @@ function performRefresh() {
 
       return newToken;
     } catch (err) {
-      // Refresh başarısız — oturum ölmüş olabilir
-      const status = err.response?.status;
-      if (status === 401 || status === 403 || status === 400) {
-        // Backend refresh token'ı kesin reddetti → oturumu temizle
-        handleAuthFailure();
-      }
-      // Network hatası vs. durumunda oturumu silmiyoruz; çağıran null alır ve kendi yolunu bulur
+      // Her refresh başarısızlığı session ölümü demek. Network hatası, timeout,
+      // 500, 401 — hepsi session'ı öldürür. Kullanıcıyı yarı-ölü state'te bırakmayız.
+      console.warn('[auth] Refresh failed:', err.response?.status || err.message);
+      handleAuthFailure();
       return null;
     } finally {
       // Küçük bir gecikmeyle null'la: hemen ardından gelen request'ler aynı
@@ -110,9 +108,21 @@ function performRefresh() {
 }
 
 function handleAuthFailure() {
+  // Idempotent: birden fazla başarısız refresh paralel gelirse tek toast/redirect
+  if (sessionTerminated) return;
+  sessionTerminated = true;
   tokenStorage.clear();
   cancelProactiveRefresh();
   window.dispatchEvent(new CustomEvent('auth:session-expired'));
+}
+
+/**
+ * Login başarılı olduğunda çağrılır — yeni bir session başlıyor,
+ * handleAuthFailure kilidini açıyoruz. Aksi halde önceki oturumun
+ * termination flag'i yeni oturumu da etkiler.
+ */
+function resetSessionFlag() {
+  sessionTerminated = false;
 }
 
 /**
@@ -151,7 +161,7 @@ function setupVisibilityRefresh() {
 
 setupVisibilityRefresh();
 
-export { scheduleProactiveRefresh, cancelProactiveRefresh };
+export { scheduleProactiveRefresh, cancelProactiveRefresh, performRefresh, resetSessionFlag };
 
 // ─── Request interceptor — Proaktif gating + Token ekleme ─────────────
 // Önemli: 401-retry patternine güvenmek yerine, istek atılmadan ÖNCE
@@ -179,8 +189,17 @@ api.interceptors.request.use(
       if (newToken) {
         token = newToken;
       } else {
-        // Refresh başarısız — token yine de (varsa) eklenecek, 401 alırsa handleAuthFailure zaten çalıştı
-        token = tokenStorage.get();
+        // Refresh başarısız. Elimizdeki token kesinlikle bayatsa isteği göndermeye
+        // çalışmanın anlamı yok — direkt reddet ve oturumu kapat. Aksi halde
+        // kullanıcı sonsuza kadar arka planda 401 alır ama login'e atılmaz.
+        const currentToken = tokenStorage.get();
+        const currentRemaining = currentToken ? getTokenRemainingMs(currentToken) : null;
+        const isStale = !currentToken || currentRemaining === null || currentRemaining <= 0;
+        if (isStale) {
+          handleAuthFailure();
+          return Promise.reject(new Error('Oturum süresi doldu'));
+        }
+        token = currentToken;
       }
     }
 
@@ -213,7 +232,10 @@ api.interceptors.response.use(
 
       const newToken = await performRefresh();
       if (!newToken) {
-        // handleAuthFailure içeride zaten çağrıldı (401/403/400 ise)
+        // Refresh başarısız. 401 aldığımıza göre mevcut token kesin çürük.
+        // Network hatası vs. sebep fark etmez — oturumu kapat ki kullanıcı
+        // login'e atılsın, aksi halde sayfa donmuş gibi görünür.
+        handleAuthFailure();
         return Promise.reject(error);
       }
 

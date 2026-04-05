@@ -1,12 +1,14 @@
 import { createContext, useState, useContext, useEffect, useCallback } from 'react';
-import api, { scheduleProactiveRefresh, cancelProactiveRefresh } from '../config/api';
+import api, { scheduleProactiveRefresh, cancelProactiveRefresh, performRefresh, resetSessionFlag } from '../config/api';
 import { tokenStorage } from '../utils/tokenStorage';
+import SessionToast from '../components/SessionToast';
 
 const AuthContext = createContext(null);
 
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [sessionToast, setSessionToast] = useState(null);
 
   // Oturumu tamamen temizle
   const clearSession = useCallback(() => {
@@ -61,20 +63,23 @@ export const AuthProvider = ({ children }) => {
           setLoading(false);
         }
       } else if (restoredRefresh) {
-        // Access token yok ama refresh token var → yenilemeyi dene
-        try {
-          const res = await api.post('/auth/refresh-token', { refreshToken: restoredRefresh });
-          const { token: newToken, refreshToken: newRefresh, user: userData } = res.data;
-          tokenStorage.set(newToken);
-          tokenStorage.setRefresh(newRefresh);
-          tokenStorage.setUser(userData);
-          setUser(userData);
-          scheduleProactiveRefresh(newToken);
-        } catch {
-          clearSession();
-        } finally {
-          setLoading(false);
+        // Access token yok ama refresh token var → merkezi refresh pipeline kullan.
+        // performRefresh hem storage'a yazar, hem scheduleProactiveRefresh çağırır,
+        // hem hata durumunda handleAuthFailure'ı tetikler.
+        const newToken = await performRefresh();
+        if (newToken) {
+          const freshUser = tokenStorage.getUser();
+          if (freshUser) {
+            try {
+              setUser(JSON.parse(freshUser));
+            } catch {
+              clearSession();
+            }
+          }
         }
+        // performRefresh null dönerse handleAuthFailure auth:session-expired yayınladı,
+        // listener clearSession'ı çağıracak (aşağıda attach ediliyor).
+        setLoading(false);
       } else {
         setLoading(false);
       }
@@ -82,24 +87,37 @@ export const AuthProvider = ({ children }) => {
 
     initAuth();
 
-    // api.js interceptor'dan gelen oturum süresi doldu event'i
+    // api.js interceptor'dan gelen oturum süresi doldu event'i.
+    // Önce toast göster (1.5sn), sonra session temizlensin → ProtectedRoute redirect.
+    let expireTimer = null;
     const handleSessionExpired = () => {
-      clearSession();
+      setSessionToast('Oturumunuz sona erdi. Tekrar giriş yapmanız gerekiyor.');
+      expireTimer = setTimeout(() => {
+        clearSession();
+        setSessionToast(null);
+      }, 1500);
     };
     window.addEventListener('auth:session-expired', handleSessionExpired);
-    return () => window.removeEventListener('auth:session-expired', handleSessionExpired);
+    return () => {
+      window.removeEventListener('auth:session-expired', handleSessionExpired);
+      if (expireTimer) clearTimeout(expireTimer);
+    };
   }, [clearSession]);
 
   const login = async (userNumber, password) => {
+    // Önceki oturumun termination kilidini aç (aksi halde handleAuthFailure
+    // tekrar tetiklenmez ve yeni oturumda sorun çıkar)
+    resetSessionFlag();
+
     const response = await api.post('/auth/login', { userNumber, password });
     const { token, refreshToken, user: userData } = response.data;
-    
+
     tokenStorage.set(token);
     tokenStorage.setRefresh(refreshToken);
     tokenStorage.setUser(userData);
     setUser(userData);
     scheduleProactiveRefresh(token);
-    
+
     return userData;
   };
 
@@ -155,7 +173,17 @@ export const AuthProvider = ({ children }) => {
     hasModule,
   };
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  return (
+    <AuthContext.Provider value={value}>
+      {sessionToast && (
+        <SessionToast
+          message={sessionToast}
+          onClose={() => setSessionToast(null)}
+        />
+      )}
+      {children}
+    </AuthContext.Provider>
+  );
 };
 
 export const useAuth = () => {

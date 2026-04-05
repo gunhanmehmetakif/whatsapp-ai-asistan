@@ -6,14 +6,16 @@ import api from '../../../config/api';
  * - Service Worker hazır olduğunda VAPID public key'i çeker
  * - Kullanıcıyı push'a abone eder ve aboneliği backend'e kaydeder
  * - Sayfa kapatılmadan önce aboneliği silmez (kalıcı abonelik)
+ *
+ * NOT: Token parametresi kaldırıldı — API çağrıları `api` axios instance'ı
+ * üzerinden gidiyor, interceptor Authorization header'ını otomatik ekliyor.
  */
-export const usePushNotifications = (token) => {
+export const usePushNotifications = () => {
   const subscriptionRef = useRef(null);
   const subscribedRef = useRef(false); // Bir kez başarılı abonelik sonrası tekrar çağırma
 
   const subscribeToPush = useCallback(async () => {
     if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
-    if (!token) return;
     if (subscribedRef.current) return; // zaten abone
 
     try {
@@ -53,10 +55,9 @@ export const usePushNotifications = (token) => {
         console.warn('Push subscribe hatası:', err.message);
       }
     }
-  }, [token]);
+  }, []);
 
   useEffect(() => {
-    if (!token) return;
     // Bildirim izni iste ve abone ol
     if ('Notification' in window) {
       if (Notification.permission === 'granted') {
@@ -67,7 +68,7 @@ export const usePushNotifications = (token) => {
         });
       }
     }
-  }, [token, subscribeToPush]);
+  }, [subscribeToPush]);
 
   return { subscribeToPush };
 };

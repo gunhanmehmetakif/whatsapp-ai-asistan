@@ -14,6 +14,37 @@ const { logFromRequest, logAudit, ACTIONS } = require('../utils/auditLogger');
 const ACCESS_TOKEN_EXPIRY = '15m';    // Access token: 15 dakika
 const REFRESH_TOKEN_EXPIRY_DAYS = 90; // Refresh token: 90 gün (sliding window)
 
+// ─── Refresh Token Grace Period Cache ──────────────────────────────────────
+// Aynı refresh token'la 5sn içinde gelen paralel istekler aynı cevabı alır.
+// Bu, frontend'deki multiple refresh caller'larında (socket + api + init)
+// yarış durumlarını backend'de de kapatır. Frontend dedup'a ek güvenlik katmanı.
+const refreshGraceCache = new Map(); // tokenHash → { response, expiresAt }
+const REFRESH_GRACE_MS = 5000;
+
+function getCachedRefresh(tokenHash) {
+  const entry = refreshGraceCache.get(tokenHash);
+  if (!entry) return null;
+  if (entry.expiresAt < Date.now()) {
+    refreshGraceCache.delete(tokenHash);
+    return null;
+  }
+  return entry;
+}
+
+function setCachedRefresh(tokenHash, response) {
+  refreshGraceCache.set(tokenHash, {
+    response,
+    expiresAt: Date.now() + REFRESH_GRACE_MS,
+  });
+  // Basit temizlik: cache 500'ü aşınca eski entry'leri temizle
+  if (refreshGraceCache.size > 500) {
+    const now = Date.now();
+    for (const [k, v] of refreshGraceCache) {
+      if (v.expiresAt < now) refreshGraceCache.delete(k);
+    }
+  }
+}
+
 /**
  * User-Agent string'den okunabilir cihaz adı ve türü üret.
  * Harici paket gerektirmez.
@@ -82,12 +113,11 @@ async function saveRefreshToken(userId, rawToken, req) {
   const { name: deviceName, type: deviceType } = parseUserAgent(deviceInfo);
   const expiresAt = new Date(Date.now() + REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000);
 
-  // Aynı cihazdan eski aktif tokenları iptal et (aynı browser/UA ile gelen)
-  await pool.query(
-    `UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP
-     WHERE user_id = $1 AND device_info = $2 AND revoked_at IS NULL`,
-    [userId, deviceInfo]
-  );
+  // NOT: Toplu revoke YAPMIYORUZ. Multi-tab desteği için her sekmenin kendi
+  // rotating token zincirinin bağımsız yaşamasına izin veriyoruz.
+  // Aynı kullanıcı+UA kombinasyonunda birden fazla aktif token olabilir.
+  // Yalnızca rotation sırasında kullanılan eski token revoke edilir
+  // (bu işlem refresh endpoint'inde yapılıyor).
 
   const result = await pool.query(
     `INSERT INTO refresh_tokens
@@ -446,6 +476,14 @@ router.post('/refresh-token', [
     const { refreshToken } = req.body;
     const tokenHash = hashToken(refreshToken);
 
+    // GRACE PERIOD: Bu token son 5sn içinde rotate edildiyse cached cevabı ver.
+    // Paralel refresh isteklerinde (socket + api + init yarış durumu) hepsine
+    // aynı yeni token setini döndürür, DB'de yarış yaratmaz.
+    const cached = getCachedRefresh(tokenHash);
+    if (cached) {
+      return res.json(cached.response);
+    }
+
     // DB'de refresh token'ı bul
     const result = await pool.query(
       `SELECT rt.*, u.user_number, u.role, u.is_first_login, u.is_active,
@@ -483,7 +521,7 @@ router.post('/refresh-token', [
     const newAccessToken = createAccessToken(row, newSessionId);
     const modules = await getUserModules(row.user_id, row.role);
 
-    res.json({
+    const response = {
       token: newAccessToken,
       refreshToken: newRefreshToken,
       user: {
@@ -496,7 +534,12 @@ router.post('/refresh-token', [
         connectionType: row.connection_type,
         modules
       }
-    });
+    };
+
+    // Grace period cache: aynı refresh token'la gelen paralel isteklere aynı cevabı ver
+    setCachedRefresh(tokenHash, response);
+
+    res.json(response);
 
   } catch (error) {
     console.error('Refresh token error:', error.message);

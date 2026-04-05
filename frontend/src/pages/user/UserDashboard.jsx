@@ -5,6 +5,7 @@ import { useSocket } from '../../context/SocketContext';
 import api, { BASE_API_URL } from '../../config/api';
 import FirstLoginModal from '../../components/FirstLoginModal';
 import { tokenStorage } from '../../utils/tokenStorage';
+import { useAuthToken } from '../../hooks/useAuthToken';
 
 // Hooks
 import { useToast } from './hooks/useToast';
@@ -34,7 +35,8 @@ import NewChatModal from './components/NewChatModal';
 const UserDashboard = () => {
   const { user, logout, isFirstLogin } = useAuth();
   const { socket, connected } = useSocket();
-  const token = tokenStorage.get();
+  // Reactive token — auth:token-refreshed event'ine subscribe, otomatik re-render
+  const token = useAuthToken();
 
   // Core States
   const [people, setPeople] = useState([]);
@@ -138,7 +140,7 @@ const UserDashboard = () => {
   const imageViewer = useImageViewer();
   const appSettings = useAppSettings(user);
   const appPreferences = appSettings.settings;
-  usePushNotifications(token); // PWA Web Push aboneliği
+  usePushNotifications(); // PWA Web Push aboneliği (token api instance üzerinden)
 
   // Resizable Panel States
   const [panelWidth, setPanelWidth] = useState(() => {
@@ -192,7 +194,10 @@ const UserDashboard = () => {
   // Secure file download
   const downloadFile = async (fileId, fileName = 'download') => {
     try {
-      const response = await fetch(`${BASE_API_URL}/api/messages/file/${fileId}?token=${token}`);
+      // Fresh token oku — closure'daki `token` bir önceki refresh'ten kalmış olabilir.
+      // useAuthToken re-render ediyor ama fetch çağrıldığı anda garanti fresh olsun diye.
+      const freshToken = tokenStorage.get();
+      const response = await fetch(`${BASE_API_URL}/api/messages/file/${fileId}?token=${freshToken}`);
       if (!response.ok) throw new Error('Download failed');
       const blob = await response.blob();
       const url = window.URL.createObjectURL(blob);
