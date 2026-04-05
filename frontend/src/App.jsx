@@ -2,6 +2,8 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
 import { SocketProvider } from './context/SocketContext';
 import ProtectedRoute from './components/ProtectedRoute';
+import ModuleRoute from './components/ModuleRoute';
+import AppShell from './components/AppShell';
 import Login from './pages/Login';
 import './App.css';
 import { useState, useEffect, lazy, Suspense } from 'react';
@@ -12,6 +14,8 @@ const KvkkAydinlatma = lazy(() => import('./pages/KvkkAydinlatma'));
 const AdminDashboard = lazy(() => import('./pages/admin/AdminDashboard'));
 const UserDashboard = lazy(() => import('./pages/user/UserDashboard'));
 const Profile = lazy(() => import('./pages/user/Profile'));
+const Home = lazy(() => import('./pages/Home'));
+const QueueDashboard = lazy(() => import('./pages/queue/QueueDashboard'));
 
 // Sayfa yüklenirken gösterilecek fallback
 const PageLoader = () => (
@@ -63,6 +67,26 @@ function ProtectedWithSocket({ children, requireAdmin = false }) {
   );
 }
 
+// Multi-panel shell sarmalı — navbar + içerik, belirli bir modüle yetki kontrolü
+function ShelledModule({ moduleId, children }) {
+  return (
+    <ProtectedWithSocket>
+      <ModuleRoute moduleId={moduleId}>
+        <AppShell>{children}</AppShell>
+      </ModuleRoute>
+    </ProtectedWithSocket>
+  );
+}
+
+// Modülsüz ama shell'li sayfa (Home, Profile)
+function Shelled({ children }) {
+  return (
+    <ProtectedWithSocket>
+      <AppShell>{children}</AppShell>
+    </ProtectedWithSocket>
+  );
+}
+
 function App() {
   return (
     <AuthProvider>
@@ -72,33 +96,57 @@ function App() {
             <Route path="/" element={<Login />} />
             <Route path="/test" element={<TestLogin />} />
             <Route path="/kvkk-aydinlatma" element={<KvkkAydinlatma />} />
-          
-            <Route 
-              path="/admin/dashboard" 
+
+            {/* Ana sayfa — modül seçim ekranı */}
+            <Route
+              path="/home"
+              element={
+                <Shelled>
+                  <Home />
+                </Shelled>
+              }
+            />
+
+            {/* Modüller */}
+            <Route
+              path="/m/chat"
+              element={
+                <ShelledModule moduleId="chat">
+                  <UserDashboard />
+                </ShelledModule>
+              }
+            />
+            <Route
+              path="/m/queue"
+              element={
+                <ShelledModule moduleId="queue">
+                  <QueueDashboard />
+                </ShelledModule>
+              }
+            />
+
+            {/* Admin — kendi layout'u, shell yok */}
+            <Route
+              path="/admin/dashboard"
               element={
                 <ProtectedWithSocket requireAdmin={true}>
                   <AdminDashboard />
                 </ProtectedWithSocket>
-              } 
-            />
-          
-            <Route 
-              path="/user/dashboard" 
-              element={
-                <ProtectedWithSocket>
-                  <UserDashboard />
-                </ProtectedWithSocket>
-              } 
+              }
             />
 
-            <Route 
-              path="/user/profile" 
+            {/* Profil — kendi Bootstrap layout'u, shell yok */}
+            <Route
+              path="/user/profile"
               element={
                 <ProtectedWithSocket>
                   <Profile />
                 </ProtectedWithSocket>
-              } 
+              }
             />
+
+            {/* Geriye uyumluluk: eski URL'leri yeni yapıya yönlendir */}
+            <Route path="/user/dashboard" element={<Navigate to="/m/chat" replace />} />
 
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

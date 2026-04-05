@@ -142,11 +142,17 @@ const Profile = () => {
             >
               👤 Profil
             </Link>
-            <Link 
-              to="/user/dashboard" 
-              className={`btn btn-sm me-3 ${location.pathname === '/user/dashboard' ? 'btn-light' : 'btn-outline-light'}`}
+            <Link
+              to="/m/chat"
+              className={`btn btn-sm me-3 ${location.pathname === '/m/chat' ? 'btn-light' : 'btn-outline-light'}`}
             >
               💬 Sohbet
+            </Link>
+            <Link
+              to="/home"
+              className="btn btn-sm btn-outline-light me-3"
+            >
+              🏠 Ana Sayfa
             </Link>
             <span className="text-white me-3">{user?.fullName || user?.userNumber}</span>
             <button className="btn btn-outline-light btn-sm" onClick={logout}>

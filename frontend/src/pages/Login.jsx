@@ -27,7 +27,7 @@ const Login = () => {
       if (user.role === 'admin') {
         navigate('/admin/dashboard', { replace: true });
       } else {
-        navigate('/user/dashboard', { replace: true });
+        navigate('/home', { replace: true });
       }
     }
   }, [user, authLoading, navigate]);
@@ -95,11 +95,11 @@ const Login = () => {
         localStorage.removeItem('rememberedUserNumber');
       }
       
-      // İlk girişse modal açılacak, değilse dashboard'a git
+      // İlk girişse modal açılacak, değilse ana sayfaya git
       if (user.role === 'admin') {
         navigate('/admin/dashboard');
       } else {
-        navigate('/user/dashboard');
+        navigate('/home');
       }
     } catch (err) {
       console.error('Login error:', err);

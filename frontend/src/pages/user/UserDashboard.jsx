@@ -1084,7 +1084,7 @@ const UserDashboard = () => {
     <>
       <FirstLoginModal show={showFirstLoginModal} onPasswordChanged={handlePasswordChanged} />
 
-      <div className="flex w-full h-screen bg-gray-100 dark:bg-d-main">
+      <div className="flex w-full h-full bg-gray-100 dark:bg-d-main">
         <div className="flex w-full h-full shadow-2xl bg-white dark:bg-d-panel">
           {/* Sidebar */}
           <Sidebar

@@ -134,6 +134,13 @@ export const AuthProvider = ({ children }) => {
     clearSession();
   };
 
+  // Modül erişim kontrolü
+  const modules = user?.modules || [];
+  const hasModule = useCallback((moduleId) => {
+    if (user?.role === 'admin') return true;
+    return modules.includes(moduleId);
+  }, [user?.role, modules]);
+
   const value = {
     user,
     setUser,
@@ -144,6 +151,8 @@ export const AuthProvider = ({ children }) => {
     isAuthenticated: !!user,
     isAdmin: user?.role === 'admin',
     isFirstLogin: user?.isFirstLogin === true,
+    modules,
+    hasModule,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -21,12 +21,16 @@ const AdminDashboard = () => {
     webhook: '',
     role: 'user',
     connection_type: 'whatsapp_business',
+    modules: [],
   });
   const [editUserData, setEditUserData] = useState(null);
   const [createUserError, setCreateUserError] = useState('');
   const [editUserError, setEditUserError] = useState('');
   const [createdUserCredentials, setCreatedUserCredentials] = useState(null);
   const [regeneratedApiKey, setRegeneratedApiKey] = useState(null);
+
+  // Modül listesi (backend'den)
+  const [availableModules, setAvailableModules] = useState([]);
 
   // Audit log state
   const [auditLogs, setAuditLogs] = useState([]);
@@ -55,7 +59,20 @@ const AdminDashboard = () => {
   useEffect(() => {
     loadUsers();
     loadStats();
+    loadModules();
   }, []);
+
+  const loadModules = async () => {
+    try {
+      const response = await api.get('/admin/modules');
+      setAvailableModules(response.data);
+      // Varsayılan seçili modüller (yeni kullanıcı oluşturma için)
+      const defaults = response.data.filter(m => m.is_default).map(m => m.id);
+      setNewUserData(prev => ({ ...prev, modules: defaults }));
+    } catch (error) {
+      console.error('Modules load error:', error);
+    }
+  };
 
   const loadUsers = async () => {
     try {
@@ -86,7 +103,8 @@ const AdminDashboard = () => {
       
       // Kullanıcı oluşturuldu, credentials'ı göster
       setCreatedUserCredentials(response.data.credentials);
-      setNewUserData({ fullName: '', email: '', tel: '', webhook: '', role: 'user', connection_type: 'whatsapp_business' });
+      const defaultModules = availableModules.filter(m => m.is_default).map(m => m.id);
+      setNewUserData({ fullName: '', email: '', tel: '', webhook: '', role: 'user', connection_type: 'whatsapp_business', modules: defaultModules });
       
       // Listeyi yenile
       loadUsers();
@@ -162,6 +180,7 @@ const AdminDashboard = () => {
       role: userData.role || 'user',
       isActive: userData.is_active,
       connection_type: userData.connection_type || 'whatsapp_business',
+      modules: Array.isArray(userData.modules) ? [...userData.modules] : [],
     });
     setEditUserError('');
     setShowEditUserModal(true);
@@ -181,7 +200,20 @@ const AdminDashboard = () => {
         is_active: editUserData.isActive,
         connection_type: editUserData.connection_type,
       });
-      
+
+      // Modül atamalarını ayrı endpoint'te kaydet (sadece admin olmayan kullanıcılar için)
+      if (editUserData.role !== 'admin') {
+        try {
+          await api.put(`/admin/users/${editUserData.id}/modules`, {
+            modules: editUserData.modules || [],
+          });
+        } catch (modErr) {
+          console.error('Module update error:', modErr);
+          setEditUserError(modErr.response?.data?.error || 'Modüller güncellenemedi');
+          return;
+        }
+      }
+
       setShowEditUserModal(false);
       setEditUserData(null);
       loadUsers();
@@ -418,7 +450,7 @@ const AdminDashboard = () => {
                   </div>
                   <div className="mb-3">
                     <label className="form-label">Rol</label>
-                    <select 
+                    <select
                       className="form-select"
                       value={newUserData.role}
                       onChange={(e) => setNewUserData({ ...newUserData, role: e.target.value })}
@@ -427,6 +459,37 @@ const AdminDashboard = () => {
                       <option value="admin">Admin</option>
                     </select>
                   </div>
+
+                  {newUserData.role !== 'admin' && availableModules.length > 0 && (
+                    <div className="mb-3">
+                      <label className="form-label">Modül Erişimi</label>
+                      <div className="border rounded p-2">
+                        {availableModules.map(m => (
+                          <div className="form-check" key={m.id}>
+                            <input
+                              type="checkbox"
+                              className="form-check-input"
+                              id={`new-mod-${m.id}`}
+                              checked={newUserData.modules.includes(m.id)}
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setNewUserData(prev => ({
+                                  ...prev,
+                                  modules: checked
+                                    ? [...prev.modules, m.id]
+                                    : prev.modules.filter(x => x !== m.id),
+                                }));
+                              }}
+                            />
+                            <label className="form-check-label" htmlFor={`new-mod-${m.id}`}>
+                              {m.label} <small className="text-muted">({m.id})</small>
+                            </label>
+                          </div>
+                        ))}
+                      </div>
+                      <small className="text-muted">Kullanıcının erişebileceği modülleri seçin</small>
+                    </div>
+                  )}
 
                   <div className="alert alert-info">
                     <strong>ℹ️ Bilgi:</strong> Kullanıcı numarası ve tek seferlik şifre otomatik oluşturulacaktır.
@@ -682,6 +745,37 @@ const AdminDashboard = () => {
                     </label>
                   </div>
 
+                  {editUserData.role !== 'admin' && availableModules.length > 0 && (
+                    <div className="mb-3">
+                      <label className="form-label">Modül Erişimi</label>
+                      <div className="border rounded p-2">
+                        {availableModules.map(m => (
+                          <div className="form-check" key={m.id}>
+                            <input
+                              type="checkbox"
+                              className="form-check-input"
+                              id={`edit-mod-${m.id}`}
+                              checked={(editUserData.modules || []).includes(m.id)}
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setEditUserData(prev => ({
+                                  ...prev,
+                                  modules: checked
+                                    ? [...(prev.modules || []), m.id]
+                                    : (prev.modules || []).filter(x => x !== m.id),
+                                }));
+                              }}
+                            />
+                            <label className="form-check-label" htmlFor={`edit-mod-${m.id}`}>
+                              {m.label} <small className="text-muted">({m.id})</small>
+                            </label>
+                          </div>
+                        ))}
+                      </div>
+                      <small className="text-muted">Kullanıcının erişebileceği modüller</small>
+                    </div>
+                  )}
+
                   {editUserError && (
                     <div className="alert alert-danger">
                       <strong>❌</strong> {editUserError}
@@ -793,6 +887,7 @@ const AdminDashboard = () => {
                           <th>Bağlantı Tipi</th>
                           <th>Webhook</th>
                           <th>Rol</th>
+                          <th>Modüller</th>
                           <th>Durum</th>
                           <th>API Key</th>
                           <th>Kayıt Tarihi</th>
@@ -826,6 +921,24 @@ const AdminDashboard = () => {
                               <span className={`badge ${u.role === 'admin' ? 'bg-danger' : 'bg-primary'}`}>
                                 {u.role === 'admin' ? 'Admin' : 'Kullanıcı'}
                               </span>
+                            </td>
+                            <td>
+                              {u.role === 'admin' ? (
+                                <span className="badge bg-danger" title="Admin tüm modüllere erişir">TÜMÜ</span>
+                              ) : Array.isArray(u.modules) && u.modules.length > 0 ? (
+                                <div className="d-flex flex-wrap gap-1">
+                                  {u.modules.map(modId => {
+                                    const mod = availableModules.find(m => m.id === modId);
+                                    return (
+                                      <span key={modId} className="badge bg-info" title={mod?.label || modId}>
+                                        {mod?.label || modId}
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              ) : (
+                                <span className="badge bg-secondary">Yok</span>
+                              )}
                             </td>
                             <td>
                               <span className={`badge ${u.is_active ? 'bg-success' : 'bg-secondary'}`}>
