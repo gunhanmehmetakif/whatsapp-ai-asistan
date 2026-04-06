@@ -13,7 +13,6 @@ import { useNotifications } from './hooks/useNotifications';
 import { useSettings } from './hooks/useSettings';
 import { useImageViewer } from './hooks/useImageViewer';
 import { useAppSettings } from './hooks/useAppSettings';
-import { usePushNotifications } from './hooks/usePushNotifications';
 
 // Components
 import Sidebar from './components/Sidebar';
@@ -140,7 +139,6 @@ const UserDashboard = () => {
   const imageViewer = useImageViewer();
   const appSettings = useAppSettings(user);
   const appPreferences = appSettings.settings;
-  usePushNotifications(); // PWA Web Push aboneliği (token api instance üzerinden)
 
   // Resizable Panel States
   const [panelWidth, setPanelWidth] = useState(() => {
@@ -354,28 +352,8 @@ const UserDashboard = () => {
   useEffect(() => {
     if (!socket) return;
     socket.on('new_message', (message) => {
-      const sender = people.find(p => p.session_id === message.session_id);
-      const isArchivedMuted = appPreferences.muteArchivedChats && sender?.is_archived;
-      const canNotify = appPreferences.notificationsEnabled && !sender?.is_muted && !isArchivedMuted;
-      
-      if (canNotify && appPreferences.soundEnabled) {
-        playNotificationSound(appPreferences.soundVolume);
-      }
-      if (canNotify && appPreferences.desktopNotifications && Notification.permission === 'granted') {
-        const senderName = sender?.name || 'Yeni Mesaj';
-        let notificationBody = '';
-        if (message.mesaj_turu === 'image') notificationBody = '📷 Fotoğraf gönderdi';
-        else if (message.mesaj_turu === 'video') notificationBody = '🎥 Video gönderdi';
-        else if (message.mesaj_turu === 'audio') notificationBody = '🎵 Ses kaydı gönderdi';
-        else if (message.mesaj_turu === 'file') notificationBody = '📎 Dosya gönderdi';
-        else if (message.mesaj_turu === 'location') notificationBody = '📍 Konum paylaştı';
-        else if (message.mesaj_turu === 'sticker') notificationBody = '🏷️ Sticker gönderdi';
-        else notificationBody = message.mesaj?.substring(0, 50) + (message.mesaj?.length > 50 ? '...' : '');
-        
-        setTimeout(() => {
-          showDesktopNotification(senderName, notificationBody);
-        }, 100);
-      }
+      // Ses ve masaüstü bildirimi artık AppShell'de global olarak yapılıyor.
+      // Burada sadece sohbet içi işlemler kalıyor.
       if (selectedSession && message.session_id === selectedSession.session_id) {
         setMessages(prev => {
           if (prev.some(m => m.id === message.id)) return prev;
@@ -611,6 +589,10 @@ const UserDashboard = () => {
     setShowPersonInfo(false);
     setEditMode(false);
     setReplyingTo(null);
+    // Okunmamış mesajları "okundu" işaretle → badge güncellenir
+    if (person.unread_count > 0) {
+      api.post(`/messages/mark-read/${person.session_id}`).catch(() => {});
+    }
     // Mobilede chat ekranına geç
     if (window.innerWidth < 768) {
       setMobileView('chat');
