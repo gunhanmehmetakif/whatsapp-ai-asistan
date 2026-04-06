@@ -1,4 +1,4 @@
-import { ArrowLeft, Monitor, Key, Lock, MessageSquare, Bell, Video, User, LogOut, Smartphone, Database } from 'lucide-react';
+import { ArrowLeft, Lock, MessageSquare, LogOut } from 'lucide-react';
 
 const SettingCategory = ({ icon: Icon, title, subtitle, isSelected, onClick }) => {
   return (
@@ -22,52 +22,16 @@ const SettingCategory = ({ icon: Icon, title, subtitle, isSelected, onClick }) =
 const SettingsPanel = ({ setViewMode, selectedCategory, setSelectedCategory, user, onLogout }) => {
   const categories = [
     {
-      id: 'general',
-      icon: Monitor,
-      title: 'Genel',
-      subtitle: 'Başlat ve kapat, dil',
-    },
-    {
-      id: 'account',
-      icon: User,
-      title: 'Hesap',
-      subtitle: 'Profil bilgileri, email',
+      id: 'chats',
+      icon: MessageSquare,
+      title: 'Sohbetler',
+      subtitle: 'Arşiv ayarları',
     },
     {
       id: 'privacy',
       icon: Lock,
       title: 'Gizlilik',
       subtitle: 'Engellenenler',
-    },
-    {
-      id: 'chats',
-      icon: MessageSquare,
-      title: 'Sohbetler',
-      subtitle: 'Tema, duvar kağıdı, arşiv',
-    },
-    {
-      id: 'notifications',
-      icon: Bell,
-      title: 'Bildirimler',
-      subtitle: 'Mesaj bildirimleri',
-    },
-    {
-      id: 'security',
-      icon: Key,
-      title: 'Güvenlik',
-      subtitle: 'Şifre değiştir',
-    },
-    {
-      id: 'sessions',
-      icon: Smartphone,
-      title: 'Aktif Oturumlar',
-      subtitle: 'Bağlı cihazları yönet',
-    },
-    {
-      id: 'data-management',
-      icon: Database,
-      title: 'Veri Yönetimi',
-      subtitle: 'Verilerimi indir, işlem geçmişi',
     },
   ];
 
@@ -98,7 +62,7 @@ const SettingsPanel = ({ setViewMode, selectedCategory, setSelectedCategory, use
       </div>
 
       {/* Categories List */}
-      <div className="flex-1 overflow-y-auto custom-scrollbar pb-16 md:pb-0">
+      <div className="flex-1 overflow-y-auto custom-scrollbar">
         {categories.map((category) => (
           <SettingCategory
             key={category.id}

@@ -136,13 +136,13 @@ function App() {
               }
             />
 
-            {/* Profil — kendi Bootstrap layout'u, shell yok */}
+            {/* Profil & Ayarlar */}
             <Route
               path="/user/profile"
               element={
-                <ProtectedWithSocket>
+                <Shelled>
                   <Profile />
-                </ProtectedWithSocket>
+                </Shelled>
               }
             />
 
