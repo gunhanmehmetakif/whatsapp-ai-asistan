@@ -1,6 +1,9 @@
 import { useEffect, useRef, useCallback } from 'react';
 import api from '../../../config/api';
 
+// Module-level flag: component remount olsa bile tekrar abone olmayı engeller
+let alreadySubscribed = false;
+
 /**
  * Web Push aboneliğini yöneten hook.
  * - Service Worker hazır olduğunda VAPID public key'i çeker
@@ -12,11 +15,10 @@ import api from '../../../config/api';
  */
 export const usePushNotifications = () => {
   const subscriptionRef = useRef(null);
-  const subscribedRef = useRef(false); // Bir kez başarılı abonelik sonrası tekrar çağırma
 
   const subscribeToPush = useCallback(async () => {
     if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
-    if (subscribedRef.current) return; // zaten abone
+    if (alreadySubscribed) return; // zaten abone
 
     try {
       // 1. VAPID public key al
@@ -47,7 +49,7 @@ export const usePushNotifications = () => {
         keys: sub.keys,
       });
 
-      subscribedRef.current = true;
+      alreadySubscribed = true;
       console.log('✅ Push aboneliği aktif');
     } catch (err) {
       // Kullanıcı izin vermediyse veya SW yoksa sessizce geç

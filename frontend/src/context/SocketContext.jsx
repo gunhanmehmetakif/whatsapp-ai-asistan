@@ -7,6 +7,11 @@ import api from '../config/api';
 
 const SocketContext = createContext(null);
 
+// Module-level: route geçişlerinde socket bağlantısını korur
+let sharedSocket = null;
+let sharedSocketUserId = null;
+let notificationCountsFetched = false;
+
 export const SocketProvider = ({ children }) => {
   const [socket, setSocket] = useState(null);
   const [connected, setConnected] = useState(false);
@@ -18,8 +23,13 @@ export const SocketProvider = ({ children }) => {
   useEffect(() => {
     if (!user) {
       // Kullanıcı çıkış yaptıysa socket'i kapat
+      if (sharedSocket) {
+        sharedSocket.close();
+        sharedSocket = null;
+        sharedSocketUserId = null;
+        notificationCountsFetched = false;
+      }
       if (socketRef.current) {
-        socketRef.current.close();
         socketRef.current = null;
         setSocket(null);
         setConnected(false);
@@ -29,10 +39,29 @@ export const SocketProvider = ({ children }) => {
       return;
     }
 
-    // İlk yüklemede HTTP ile bildirim sayılarını çek
-    api.get('/notifications/counts')
-      .then(res => setNotificationCounts(res.data))
-      .catch(() => {}); // Sessizce geç (bağlantı yoksa)
+    // Aynı kullanıcı için mevcut socket varsa tekrar bağlanma
+    if (sharedSocket && sharedSocketUserId === user.id && sharedSocket.connected) {
+      socketRef.current = sharedSocket;
+      setSocket(sharedSocket);
+      setConnected(true);
+      return;
+    }
+
+    // Eski socket varsa kapat (farklı kullanıcı)
+    if (sharedSocket && sharedSocketUserId !== user.id) {
+      sharedSocket.close();
+      sharedSocket = null;
+      sharedSocketUserId = null;
+      notificationCountsFetched = false;
+    }
+
+    // İlk yüklemede HTTP ile bildirim sayılarını çek (sadece 1 kez)
+    if (!notificationCountsFetched) {
+      notificationCountsFetched = true;
+      api.get('/notifications/counts')
+        .then(res => setNotificationCounts(res.data))
+        .catch(() => {}); // Sessizce geç (bağlantı yoksa)
+    }
 
     // Socket.IO v4 auth callback: her (re)connection denemesinde çağrılır.
     const newSocket = io(BASE_API_URL, {
@@ -46,6 +75,8 @@ export const SocketProvider = ({ children }) => {
       reconnectionDelayMax: 10000,
     });
 
+    sharedSocket = newSocket;
+    sharedSocketUserId = user.id;
     socketRef.current = newSocket;
 
     newSocket.on('connect', () => {
@@ -95,8 +126,9 @@ export const SocketProvider = ({ children }) => {
 
     setSocket(newSocket);
 
+    // Cleanup: sadece component unmount'ta socket'i KAPATMA
+    // Socket module-level'da yaşıyor, sadece ref'i temizle
     return () => {
-      newSocket.close();
       socketRef.current = null;
     };
   }, [user]);

@@ -40,6 +40,9 @@ const DEFAULT_SETTINGS = {
 
 const LOCALSTORAGE_KEY = 'kodbox_settings';
 
+// Module-level cache: sayfa geçişlerinde gereksiz API çağrılarını engeller
+let settingsCache = null;
+
 export const useAppSettings = (user) => {
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
   const [loading, setLoading] = useState(true);
@@ -111,8 +114,9 @@ export const useAppSettings = (user) => {
         enter_to_send: newSettings.enterToSend,
         mute_archived_chats: newSettings.muteArchivedChats,
       });
-      // LocalStorage'a da kaydet (cache)
+      // LocalStorage + module cache güncelle
       saveLocalSettings(newSettings);
+      settingsCache = newSettings;
     } catch (err) {
       console.error('Backend ayarları kayıt hatası:', err);
       throw err;
@@ -164,19 +168,21 @@ export const useAppSettings = (user) => {
       let finalSettings = { ...DEFAULT_SETTINGS };
       
       if (user) {
-        const dbSettings = await loadDatabaseSettings();
-        if (dbSettings) {
-          // Database öncelikli (yeni cihazda database'den gelen ayarlar kullanılır)
-          finalSettings = { ...DEFAULT_SETTINGS, ...dbSettings };
-          // LocalStorage'ı güncelle (cache)
-          saveLocalSettings(finalSettings);
-          // Tema ve font'u tekrar uygula (database'den gelen değerlerle)
-          applyTheme(finalSettings.theme);
-          applyFontSize(finalSettings.fontSize);
-        } else if (localSettings) {
-          // Database yoksa LocalStorage kullan
-          finalSettings = { ...DEFAULT_SETTINGS, ...localSettings };
+        // Module-level cache varsa API'ye gitme
+        if (settingsCache) {
+          finalSettings = settingsCache;
+        } else {
+          const dbSettings = await loadDatabaseSettings();
+          if (dbSettings) {
+            finalSettings = { ...DEFAULT_SETTINGS, ...dbSettings };
+            saveLocalSettings(finalSettings);
+          } else if (localSettings) {
+            finalSettings = { ...DEFAULT_SETTINGS, ...localSettings };
+          }
         }
+        settingsCache = finalSettings;
+        applyTheme(finalSettings.theme);
+        applyFontSize(finalSettings.fontSize);
       } else if (localSettings) {
         // Login olmamış, LocalStorage varsa kullan
         finalSettings = { ...DEFAULT_SETTINGS, ...localSettings };
@@ -380,8 +386,9 @@ export const useAppSettings = (user) => {
         await api.post('/preferences/reset');
       }
       
-      // LocalStorage temizle
+      // LocalStorage + module cache temizle
       localStorage.removeItem(LOCALSTORAGE_KEY);
+      settingsCache = null;
       
       // Default ayarları uygula
       setSettings(DEFAULT_SETTINGS);

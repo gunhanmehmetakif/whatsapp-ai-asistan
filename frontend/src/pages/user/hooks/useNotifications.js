@@ -1,10 +1,13 @@
 import { useEffect, useRef } from 'react';
 
+let permissionRequested = false;
+
 export const useNotifications = () => {
   const notificationAudioRef = useRef(null);
 
   useEffect(() => {
-    if ('Notification' in window && Notification.permission === 'default') {
+    if (!permissionRequested && 'Notification' in window && Notification.permission === 'default') {
+      permissionRequested = true;
       Notification.requestPermission();
     }
   }, []);
