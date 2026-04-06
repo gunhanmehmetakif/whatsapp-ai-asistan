@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom';
 import { ArrowRight } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { MODULE_CONFIG, MODULE_ORDER } from '../config/modules';
+import MobileMenuButton from '../components/MobileMenuButton';
 
 /**
  * Home — Modül seçim ekranı
@@ -21,6 +22,9 @@ const Home = () => {
       <div className="max-w-5xl mx-auto px-4 sm:px-6 py-8 sm:py-12">
         {/* Header */}
         <div className="mb-8 sm:mb-12">
+          <div className="flex items-center gap-2 mb-2 md:mb-0">
+            <MobileMenuButton />
+          </div>
           <h1 className="text-2xl sm:text-3xl font-bold text-zinc-900 dark:text-zinc-100">
             Merhaba, {greeting} 👋
           </h1>

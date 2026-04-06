@@ -1,4 +1,5 @@
 import { ListOrdered, Construction } from 'lucide-react';
+import MobileMenuButton from '../../components/MobileMenuButton';
 
 /**
  * QueueDashboard — Sırapiş modülü placeholder
@@ -8,6 +9,7 @@ const QueueDashboard = () => {
   return (
     <div className="h-full overflow-y-auto bg-gray-50 dark:bg-[#0b141a]">
       <div className="max-w-3xl mx-auto px-4 sm:px-6 py-8 sm:py-12">
+        <div className="mb-2 md:hidden"><MobileMenuButton /></div>
         <div className="flex items-center gap-3 mb-6">
           <div className="w-12 h-12 rounded-xl bg-[#19b319]/10 flex items-center justify-center">
             <ListOrdered className="w-6 h-6 text-[#19b319]" />

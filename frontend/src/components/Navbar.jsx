@@ -1,7 +1,8 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
-import { Home, ChevronLeft, ChevronRight, LogOut, User, Menu, X } from 'lucide-react';
+import { Home, ChevronLeft, ChevronRight, LogOut, User, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useMobileNav } from '../context/MobileNavContext';
 import { MODULE_CONFIG, MODULE_ORDER } from '../config/modules';
 
 const COLLAPSE_KEY = 'navbar:collapsed';
@@ -9,11 +10,12 @@ const COLLAPSE_KEY = 'navbar:collapsed';
 /**
  * Navbar — Multi-panel modül geçiş barı
  * Desktop: Sol tarafta dikey (daraltılabilir)
- * Mobile: Sol üst hamburger menü + drawer
+ * Mobile: Drawer (context ile açılır, hamburger butonu sayfa header'larında)
  */
 const Navbar = () => {
   const { user, modules, logout, isAdmin } = useAuth();
   const navigate = useNavigate();
+  const { isOpen, close } = useMobileNav();
   const [collapsed, setCollapsed] = useState(() => {
     try {
       return localStorage.getItem(COLLAPSE_KEY) === '1';
@@ -21,7 +23,6 @@ const Navbar = () => {
       return false;
     }
   });
-  const [mobileOpen, setMobileOpen] = useState(false);
 
   useEffect(() => {
     try {
@@ -31,26 +32,23 @@ const Navbar = () => {
     }
   }, [collapsed]);
 
-  // Route değişince drawer'ı kapat
-  const closeMobile = useCallback(() => setMobileOpen(false), []);
-
   // Escape ile kapat
   useEffect(() => {
-    if (!mobileOpen) return;
-    const handleKey = (e) => { if (e.key === 'Escape') setMobileOpen(false); };
+    if (!isOpen) return;
+    const handleKey = (e) => { if (e.key === 'Escape') close(); };
     document.addEventListener('keydown', handleKey);
     return () => document.removeEventListener('keydown', handleKey);
-  }, [mobileOpen]);
+  }, [isOpen, close]);
 
   // Body scroll lock
   useEffect(() => {
-    if (mobileOpen) {
+    if (isOpen) {
       document.body.style.overflow = 'hidden';
     } else {
       document.body.style.overflow = '';
     }
     return () => { document.body.style.overflow = ''; };
-  }, [mobileOpen]);
+  }, [isOpen]);
 
   // Admin tüm modülleri görebilir
   const visibleModuleIds = isAdmin
@@ -58,7 +56,7 @@ const Navbar = () => {
     : MODULE_ORDER.filter((id) => modules.includes(id));
 
   const handleLogout = async () => {
-    setMobileOpen(false);
+    close();
     await logout();
     navigate('/', { replace: true });
   };
@@ -74,12 +72,7 @@ const Navbar = () => {
   // Ortak navigasyon içeriği
   const renderNavItems = (onNavigate) => (
     <>
-      <NavLink
-        to="/home"
-        end
-        onClick={onNavigate}
-        className={navLinkClass}
-      >
+      <NavLink to="/home" end onClick={onNavigate} className={navLinkClass}>
         <Home className="w-5 h-5 flex-shrink-0" />
         <span className="text-sm font-medium truncate">Ana Sayfa</span>
       </NavLink>
@@ -94,12 +87,7 @@ const Navbar = () => {
             if (!m) return null;
             const Icon = m.icon;
             return (
-              <NavLink
-                key={id}
-                to={m.path}
-                onClick={onNavigate}
-                className={navLinkClass}
-              >
+              <NavLink key={id} to={m.path} onClick={onNavigate} className={navLinkClass}>
                 <Icon className="w-5 h-5 flex-shrink-0" />
                 <span className="text-sm font-medium truncate">{m.label}</span>
               </NavLink>
@@ -110,31 +98,21 @@ const Navbar = () => {
     </>
   );
 
-  // ───────── Mobile: Hamburger Button + Drawer ─────────
-  const mobileNav = (
+  // ───────── Mobile Drawer (buton yok, sadece drawer) ─────────
+  const mobileDrawer = (
     <>
-      {/* Hamburger Butonu — fixed sol üst */}
-      <button
-        type="button"
-        onClick={() => setMobileOpen(true)}
-        className="md:hidden fixed top-3 left-3 z-50 w-10 h-10 flex items-center justify-center rounded-xl bg-white/90 dark:bg-zinc-900/90 border border-gray-200 dark:border-white/10 shadow-lg backdrop-blur-sm transition-transform active:scale-95"
-        aria-label="Menüyü aç"
-      >
-        <Menu className="w-5 h-5 text-zinc-700 dark:text-zinc-200" />
-      </button>
-
       {/* Backdrop */}
       <div
         className={`md:hidden fixed inset-0 z-[60] bg-black/50 backdrop-blur-sm transition-opacity duration-300 ${
-          mobileOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          isOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
-        onClick={closeMobile}
+        onClick={close}
       />
 
       {/* Drawer */}
       <nav
         className={`md:hidden fixed top-0 left-0 z-[70] h-full w-72 bg-white dark:bg-zinc-900 border-r border-gray-200 dark:border-white/10 flex flex-col shadow-2xl transition-transform duration-300 ease-out ${
-          mobileOpen ? 'translate-x-0' : '-translate-x-full'
+          isOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
         aria-label="Ana navigasyon"
       >
@@ -150,7 +128,7 @@ const Navbar = () => {
           </div>
           <button
             type="button"
-            onClick={closeMobile}
+            onClick={close}
             className="w-8 h-8 flex items-center justify-center rounded-lg text-zinc-500 hover:bg-gray-100 dark:hover:bg-white/5 transition-colors"
             aria-label="Menüyü kapat"
           >
@@ -160,16 +138,12 @@ const Navbar = () => {
 
         {/* Nav Links */}
         <div className="flex-1 overflow-y-auto py-2 px-2 space-y-1">
-          {renderNavItems(closeMobile)}
+          {renderNavItems(close)}
         </div>
 
         {/* Footer: profil + çıkış */}
         <div className="border-t border-gray-100 dark:border-white/5 p-2 space-y-1">
-          <NavLink
-            to="/user/profile"
-            onClick={closeMobile}
-            className={navLinkClass}
-          >
+          <NavLink to="/user/profile" onClick={close} className={navLinkClass}>
             <User className="w-5 h-5 flex-shrink-0" />
             <span className="text-sm font-medium truncate">
               {user?.fullName || user?.full_name || 'Profil'}
@@ -204,9 +178,7 @@ const Navbar = () => {
                 <path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H6l-2 2V4h16v12z" />
               </svg>
             </div>
-            <span className="font-bold text-zinc-800 dark:text-zinc-100 truncate">
-              Kodbox
-            </span>
+            <span className="font-bold text-zinc-800 dark:text-zinc-100 truncate">Kodbox</span>
           </div>
         )}
         <button
@@ -238,7 +210,6 @@ const Navbar = () => {
           {!collapsed && <span className="text-sm font-medium truncate">Ana Sayfa</span>}
         </NavLink>
 
-        {/* Modüller */}
         {visibleModuleIds.length > 0 && (
           <>
             {!collapsed && (
@@ -309,7 +280,7 @@ const Navbar = () => {
   return (
     <>
       {desktopBar}
-      {mobileNav}
+      {mobileDrawer}
     </>
   );
 };

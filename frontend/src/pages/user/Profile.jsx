@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useAppSettings } from './hooks/useAppSettings';
 import { useSettings } from './hooks/useSettings';
+import MobileMenuButton from '../../components/MobileMenuButton';
 import api from '../../config/api';
 import SessionsPanel from './components/SessionsPanel';
 import {
@@ -779,7 +780,8 @@ const Profile = () => {
           </>
         ) : (
           <>
-            <header className="h-[60px] px-6 flex items-center bg-white dark:bg-d-header shrink-0 border-b border-gray-200 dark:border-d-border">
+            <header className="h-[60px] px-4 flex items-center gap-1 bg-white dark:bg-d-header shrink-0 border-b border-gray-200 dark:border-d-border">
+              <MobileMenuButton />
               <h1 className="text-xl font-bold text-gray-900 dark:text-d-text">Profil & Ayarlar</h1>
             </header>
             {/* Profile Section */}

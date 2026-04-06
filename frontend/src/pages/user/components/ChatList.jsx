@@ -1,4 +1,5 @@
 import { Search, MessageSquarePlus, Loader2 } from 'lucide-react';
+import MobileMenuButton from '../../../components/MobileMenuButton';
 import { formatMessageTime } from '../utils/chatUtils';
 
 const ChatItem = ({ chat, isSelected, onSelect, onContextMenu, renderLastMessage, formatTime }) => {
@@ -81,9 +82,12 @@ const ChatList = ({
   return (
     <section className="flex flex-col bg-white dark:bg-d-panel border-r border-gray-200 dark:border-d-border h-full">
       <header className="h-[60px] px-4 flex items-center justify-between bg-gray-50 dark:bg-d-header shrink-0">
-        <h1 className="text-xl font-bold text-gray-900 dark:text-d-text">
-          {viewMode === 'archived' ? 'Arşiv' : 'Sohbetler'}
-        </h1>
+        <div className="flex items-center gap-1">
+          <MobileMenuButton />
+          <h1 className="text-xl font-bold text-gray-900 dark:text-d-text">
+            {viewMode === 'archived' ? 'Arşiv' : 'Sohbetler'}
+          </h1>
+        </div>
         <div className="flex items-center gap-3">
           <button
             onClick={onNewChat}
