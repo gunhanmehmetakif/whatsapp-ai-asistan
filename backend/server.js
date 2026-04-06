@@ -136,6 +136,39 @@ const messageRoutes = require('./routes/messages');
 const preferencesRoutes = require('./routes/preferences');
 const supportRoutes = require('./routes/support');
 const pushRoutes = require('./routes/push');
+const { verifyToken } = require('./middleware/auth');
+
+// ─── Bildirim Sayacı Yardımcı Fonksiyon ─────────────────────────────────────
+// Kullanıcının tüm modüllerindeki okunmamış bildirim sayılarını döner.
+// server.js'den ve route'lardan çağrılabilir.
+async function getNotificationCounts(userId) {
+  const counts = { chat: 0, queue: 0 };
+
+  try {
+    // Chat: tüm kişilerdeki okunmamış gelen mesaj sayısı
+    const chatResult = await pool.query(
+      `SELECT COALESCE(SUM(sub.cnt), 0)::integer AS total
+       FROM (
+         SELECT COUNT(*) AS cnt
+         FROM "${userId}_chat"
+         WHERE direction = 'in'
+           AND (mesaj_durumu IS NULL OR mesaj_durumu != 'read')
+       ) sub`
+    );
+    counts.chat = chatResult.rows[0]?.total || 0;
+  } catch (err) {
+    // Tablo yoksa (admin kullanıcılar gibi) sessizce 0 döner
+    if (err.code !== '42P01') console.error('[Notification] Chat count error:', err.message);
+  }
+
+  // Queue: ileride queue tabloları eklendiğinde buraya eklenir
+  // counts.queue = ...
+
+  return counts;
+}
+
+// Global erişim için export et (route dosyalarından çağrılabilir)
+app.set('getNotificationCounts', getNotificationCounts);
 
 // Health check — DB + R2 durumunu kontrol eder
 // Coolify / UptimeRobot bu endpoint'i ping'ler
@@ -195,6 +228,18 @@ app.use('/api/messages', messageRoutes);
 app.use('/api/preferences', preferencesRoutes);
 app.use('/api/support', supportRoutes);
 app.use('/api/push', pushRoutes);
+
+// ─── Bildirim Sayacı Endpoint ───────────────────────────────────────────────
+// GET /api/notifications/counts — Kullanıcının tüm modüllerindeki okunmamış bildirim sayıları
+app.get('/api/notifications/counts', verifyToken, async (req, res) => {
+  try {
+    const counts = await getNotificationCounts(req.user.id);
+    res.json(counts);
+  } catch (error) {
+    console.error('[Notification] Counts endpoint error:', error.message);
+    res.status(500).json({ error: 'Bildirim sayıları alınamadı' });
+  }
+});
 
 // Socket.IO bağlantı yönetimi
 const connectedUsers = new Map(); // userId -> socketId mapping

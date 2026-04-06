@@ -368,7 +368,16 @@ router.post('/incoming', verifyWebhookKey, [
 
     io.to(`user_${kullancı_id}`).emit('new_message', socketMessage);
 
-    // Web Push bildirimi — sadece kullanıcı şu anda bağlı değilse gönder
+    // Bildirim sayacını güncelle ve socket ile yayınla
+    try {
+      const getNotificationCounts = req.app.get('getNotificationCounts');
+      if (getNotificationCounts) {
+        const counts = await getNotificationCounts(kullancı_id);
+        io.to(`user_${kullancı_id}`).emit('notification:count', counts);
+      }
+    } catch (notifErr) {
+      console.error('[Notification] Count emit error:', notifErr.message);
+    }
     const room = io.sockets.adapter.rooms.get(`user_${kullancı_id}`);
     const isOnline = room && room.size > 0;
     if (!isOnline) {
@@ -1863,6 +1872,18 @@ router.post('/mark-read/:session_id', verifyToken, async (req, res) => {
       updated_count: result.rowCount
     });
 
+    // Bildirim sayacını güncelle ve socket ile yayınla (response sonrası, async)
+    try {
+      const io = req.app.get('io');
+      const getNotificationCounts = req.app.get('getNotificationCounts');
+      if (io && getNotificationCounts) {
+        const counts = await getNotificationCounts(userId);
+        io.to(`user_${userId}`).emit('notification:count', counts);
+      }
+    } catch (notifErr) {
+      console.error('[Notification] Mark-read count emit error:', notifErr.message);
+    }
+
   } catch (error) {
     console.error('Mark read error:', error.message);
     res.status(500).json({ error: 'Okundu işareti eklenemedi' });
@@ -1893,6 +1914,18 @@ router.post('/mark-unread/:session_id', verifyToken, async (req, res) => {
       message: 'Sohbet okunmadı olarak işaretlendi',
       updated_count: result.rowCount
     });
+
+    // Bildirim sayacını güncelle ve socket ile yayınla (response sonrası, async)
+    try {
+      const io = req.app.get('io');
+      const getNotificationCounts = req.app.get('getNotificationCounts');
+      if (io && getNotificationCounts) {
+        const counts = await getNotificationCounts(userId);
+        io.to(`user_${userId}`).emit('notification:count', counts);
+      }
+    } catch (notifErr) {
+      console.error('[Notification] Mark-unread count emit error:', notifErr.message);
+    }
 
   } catch (error) {
     console.error('Mark unread error:', error.message);

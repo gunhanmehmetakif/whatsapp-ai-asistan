@@ -1,14 +1,16 @@
-import { createContext, useState, useContext, useEffect, useRef } from 'react';
+import { createContext, useState, useContext, useEffect, useRef, useCallback } from 'react';
 import { io } from 'socket.io-client';
 import { useAuth } from './AuthContext';
 import { BASE_API_URL } from '../config/api';
 import { tokenStorage } from '../utils/tokenStorage';
+import api from '../config/api';
 
 const SocketContext = createContext(null);
 
 export const SocketProvider = ({ children }) => {
   const [socket, setSocket] = useState(null);
   const [connected, setConnected] = useState(false);
+  const [notificationCounts, setNotificationCounts] = useState({ chat: 0, queue: 0 });
   const { user, logout } = useAuth();
   const socketRef = useRef(null);
   const authRetryRef = useRef(0);
@@ -23,8 +25,14 @@ export const SocketProvider = ({ children }) => {
         setConnected(false);
       }
       authRetryRef.current = 0;
+      setNotificationCounts({ chat: 0, queue: 0 });
       return;
     }
+
+    // İlk yüklemede HTTP ile bildirim sayılarını çek
+    api.get('/notifications/counts')
+      .then(res => setNotificationCounts(res.data))
+      .catch(() => {}); // Sessizce geç (bağlantı yoksa)
 
     // Socket.IO v4 auth callback: her (re)connection denemesinde çağrılır.
     const newSocket = io(BASE_API_URL, {
@@ -80,6 +88,11 @@ export const SocketProvider = ({ children }) => {
       }
     });
 
+    // Bildirim sayacı güncellemesi (backend'den socket ile gelir)
+    newSocket.on('notification:count', (counts) => {
+      setNotificationCounts(counts);
+    });
+
     setSocket(newSocket);
 
     return () => {
@@ -88,9 +101,19 @@ export const SocketProvider = ({ children }) => {
     };
   }, [user]);
 
+  // Manuel bildirim sayacı yenileme (sayfa geçişlerinde kullanılabilir)
+  const refreshNotificationCounts = useCallback(() => {
+    if (!user) return;
+    api.get('/notifications/counts')
+      .then(res => setNotificationCounts(res.data))
+      .catch(() => {});
+  }, [user]);
+
   const value = {
     socket,
     connected,
+    notificationCounts,
+    refreshNotificationCounts,
   };
 
   return <SocketContext.Provider value={value}>{children}</SocketContext.Provider>;

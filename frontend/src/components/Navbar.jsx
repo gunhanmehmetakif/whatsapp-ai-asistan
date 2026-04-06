@@ -3,6 +3,7 @@ import { NavLink, useNavigate } from 'react-router-dom';
 import { Home, ChevronLeft, ChevronRight, LogOut, User, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useMobileNav } from '../context/MobileNavContext';
+import { useSocket } from '../context/SocketContext';
 import { MODULE_CONFIG, MODULE_ORDER } from '../config/modules';
 
 const COLLAPSE_KEY = 'navbar:collapsed';
@@ -16,6 +17,7 @@ const Navbar = () => {
   const { user, modules, logout, isAdmin } = useAuth();
   const navigate = useNavigate();
   const { isOpen, close } = useMobileNav();
+  const { notificationCounts } = useSocket();
   const [collapsed, setCollapsed] = useState(() => {
     try {
       return localStorage.getItem(COLLAPSE_KEY) === '1';
@@ -86,9 +88,17 @@ const Navbar = () => {
             const m = MODULE_CONFIG[id];
             if (!m) return null;
             const Icon = m.icon;
+            const count = notificationCounts[id] || 0;
             return (
               <NavLink key={id} to={m.path} onClick={onNavigate} className={navLinkClass}>
-                <Icon className="w-5 h-5 flex-shrink-0" />
+                <div className="relative flex-shrink-0">
+                  <Icon className="w-5 h-5" />
+                  {count > 0 && (
+                    <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] flex items-center justify-center rounded-full bg-red-500 text-white text-[10px] font-bold leading-none px-1">
+                      {count > 99 ? '99+' : count}
+                    </span>
+                  )}
+                </div>
                 <span className="text-sm font-medium truncate">{m.label}</span>
               </NavLink>
             );
@@ -222,11 +232,12 @@ const Navbar = () => {
               const m = MODULE_CONFIG[id];
               if (!m) return null;
               const Icon = m.icon;
+              const count = notificationCounts[id] || 0;
               return (
                 <NavLink
                   key={id}
                   to={m.path}
-                  title={collapsed ? m.label : undefined}
+                  title={collapsed ? `${m.label}${count > 0 ? ` (${count})` : ''}` : undefined}
                   className={({ isActive }) =>
                     `flex items-center gap-3 h-11 px-3 rounded-lg transition-colors ${
                       isActive
@@ -235,8 +246,22 @@ const Navbar = () => {
                     }`
                   }
                 >
-                  <Icon className="w-5 h-5 flex-shrink-0" />
-                  {!collapsed && <span className="text-sm font-medium truncate">{m.label}</span>}
+                  <div className="relative flex-shrink-0">
+                    <Icon className="w-5 h-5" />
+                    {collapsed && count > 0 && (
+                      <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] flex items-center justify-center rounded-full bg-red-500 text-white text-[10px] font-bold leading-none px-1">
+                        {count > 99 ? '99+' : count}
+                      </span>
+                    )}
+                  </div>
+                  {!collapsed && (
+                    <span className="text-sm font-medium truncate flex-1">{m.label}</span>
+                  )}
+                  {!collapsed && count > 0 && (
+                    <span className="ml-auto min-w-[20px] h-5 flex items-center justify-center rounded-full bg-red-500 text-white text-[11px] font-bold px-1.5">
+                      {count > 99 ? '99+' : count}
+                    </span>
+                  )}
                 </NavLink>
               );
             })}
