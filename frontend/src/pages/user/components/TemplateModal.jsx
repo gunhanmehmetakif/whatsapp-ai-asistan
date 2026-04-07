@@ -30,7 +30,7 @@ const renderFinal = (bodyText, variables) => {
   return result;
 };
 
-const TemplateModal = ({ show, onClose, onSend, sessionName }) => {
+const TemplateModal = ({ show, onClose, onSend, sessionName, phoneNumberId }) => {
   const [view, setView] = useState('list'); // 'list' | 'detail'
   const [templates, setTemplates] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -53,8 +53,9 @@ const TemplateModal = ({ show, onClose, onSend, sessionName }) => {
     setLoading(true);
     setError('');
     try {
+      const params = phoneNumberId ? { phone_number_id: phoneNumberId } : {};
       console.log('[TemplateModal] GET /messages/templates isteği atılıyor...');
-      const res = await api.get('/messages/templates');
+      const res = await api.get('/messages/templates', { params });
       console.log('[TemplateModal] Template listesi yüklendi, sayı:', res.data.templates?.length);
       setTemplates(res.data.templates || []);
     } catch (err) {

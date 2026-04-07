@@ -22,7 +22,8 @@ const PersonInfoPanel = ({
     try {
       await api.post(`/messages/update-person/${selectedSession.session_id}`, {
         name: editedName,
-        about: editedAbout
+        about: editedAbout,
+        phone_number_id: selectedSession.phone_number_id
       });
       setSelectedSession(prev => ({
         ...prev,
@@ -30,7 +31,7 @@ const PersonInfoPanel = ({
         bilgi: editedAbout
       }));
       setPeople(prev => prev.map(p =>
-        p.session_id === selectedSession.session_id
+        p.session_id === selectedSession.session_id && p.phone_number_id === selectedSession.phone_number_id
           ? { ...p, name: editedName, bilgi: editedAbout }
           : p
       ));
@@ -102,6 +103,9 @@ const PersonInfoPanel = ({
                 <h2 className="text-2xl font-semibold text-gray-900 dark:text-d-text">{selectedSession?.name || selectedSession?.session_id}</h2>
               )}
               <p className="text-sm text-gray-500 dark:text-d-muted mt-1">{selectedSession?.session_id}</p>
+              {selectedSession?.phone_number_name && (
+                <p className="text-xs text-emerald-600 dark:text-emerald-400 mt-1">via {selectedSession.phone_number_name}</p>
+              )}
             </div>
 
             {/* Info Sections */}

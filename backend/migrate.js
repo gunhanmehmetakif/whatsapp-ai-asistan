@@ -67,7 +67,30 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_users_api_key_hash ON users(api_key_hash);
 `,
 
 // ═══════════════════════════════════════════════════════════════════════════
-// 2. CHAT SYSTEM — Dinamik tablo trigger'ları
+// 2. PHONE NUMBERS — Kullanıcı başına çoklu telefon numarası
+// ═══════════════════════════════════════════════════════════════════════════
+`
+CREATE TABLE IF NOT EXISTS phone_numbers (
+    id              SERIAL PRIMARY KEY,
+    user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name            VARCHAR(100) NOT NULL,
+    phone           VARCHAR(20),
+    webhook         VARCHAR(500) NOT NULL,
+    connection_type VARCHAR(20) DEFAULT 'whatsapp_business'
+                    CHECK (connection_type IN ('whatsapp_business', 'evolution_qr')),
+    api_key_hash    VARCHAR(64),
+    api_key_prefix  VARCHAR(12),
+    is_active       BOOLEAN DEFAULT true,
+    created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_phone_numbers_user_id ON phone_numbers(user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_phone_numbers_api_key_hash ON phone_numbers(api_key_hash);
+`,
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 3. CHAT SYSTEM — Dinamik tablo trigger'ları
 //    Her yeni user oluşturulduğunda {id}_people, {id}_chat, {id}_files açılır
 // ═══════════════════════════════════════════════════════════════════════════
 `
@@ -81,8 +104,8 @@ BEGIN
     EXECUTE format('
         CREATE TABLE IF NOT EXISTS "%s_people" (
             id              SERIAL PRIMARY KEY,
-            session_id      VARCHAR(255) UNIQUE,
-            "@lid"          VARCHAR(255) UNIQUE,
+            session_id      VARCHAR(255),
+            phone_number_id INTEGER,
             name            VARCHAR(255),
             bilgi           TEXT,
             rol             VARCHAR(100),
@@ -100,7 +123,8 @@ BEGIN
             updated_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )', NEW.id);
 
-    EXECUTE format('CREATE INDEX IF NOT EXISTS idx_%s_people_session_id ON "%s_people"(session_id)', NEW.id, NEW.id);
+    EXECUTE format('CREATE UNIQUE INDEX IF NOT EXISTS idx_%s_people_session_phone ON "%s_people"(session_id, phone_number_id) WHERE session_id IS NOT NULL', NEW.id, NEW.id);
+    EXECUTE format('CREATE INDEX IF NOT EXISTS idx_%s_people_phone_number_id ON "%s_people"(phone_number_id)', NEW.id, NEW.id);
 
     -- {id}_chat: Mesajlar
     EXECUTE format('
@@ -188,8 +212,8 @@ BEGIN
     EXECUTE format('
         CREATE TABLE IF NOT EXISTS "%s_people" (
             id              SERIAL PRIMARY KEY,
-            session_id      VARCHAR(255) UNIQUE,
-            "@lid"          VARCHAR(255) UNIQUE,
+            session_id      VARCHAR(255),
+            phone_number_id INTEGER,
             name            VARCHAR(255),
             bilgi           TEXT,
             rol             VARCHAR(100),
@@ -207,7 +231,8 @@ BEGIN
             updated_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )', p_user_id);
 
-    EXECUTE format('CREATE INDEX IF NOT EXISTS idx_%s_people_session_id ON "%s_people"(session_id)', p_user_id, p_user_id);
+    EXECUTE format('CREATE UNIQUE INDEX IF NOT EXISTS idx_%s_people_session_phone ON "%s_people"(session_id, phone_number_id) WHERE session_id IS NOT NULL', p_user_id, p_user_id);
+    EXECUTE format('CREATE INDEX IF NOT EXISTS idx_%s_people_phone_number_id ON "%s_people"(phone_number_id)', p_user_id, p_user_id);
 
     EXECUTE format('
         CREATE TABLE IF NOT EXISTS "%s_chat" (
@@ -554,7 +579,31 @@ CREATE TRIGGER trigger_assign_default_modules
 `,
 
 // ═══════════════════════════════════════════════════════════════════════════
-// 8. AUDIT LOGS — KVKK Madde 12 Denetim Kaydı
+// 8. PEOPLE TABLOSU ALT-MİGRASYON — phone_number_id ekle, @lid kaldır,
+//    composite UNIQUE index oluştur, mevcut verileri phone_numbers'a taşı
+// ═══════════════════════════════════════════════════════════════════════════
+`
+DO $$ DECLARE r RECORD; BEGIN
+  FOR r IN SELECT id FROM users WHERE role = 'user' LOOP
+    -- phone_number_id kolonu ekle
+    EXECUTE format('ALTER TABLE IF EXISTS "%s_people" ADD COLUMN IF NOT EXISTS phone_number_id INTEGER', r.id);
+
+    -- @lid sütununu kaldır
+    EXECUTE format('ALTER TABLE IF EXISTS "%s_people" DROP COLUMN IF EXISTS "@lid"', r.id);
+
+    -- Eski UNIQUE constraint'leri kaldır
+    EXECUTE format('DROP INDEX IF EXISTS idx_%s_people_session_id', r.id);
+    EXECUTE format('ALTER TABLE "%s_people" DROP CONSTRAINT IF EXISTS "%s_people_session_id_key"', r.id, r.id);
+
+    -- Yeni composite UNIQUE index (idempotent)
+    EXECUTE format('CREATE UNIQUE INDEX IF NOT EXISTS idx_%s_people_session_phone ON "%s_people"(session_id, phone_number_id) WHERE session_id IS NOT NULL', r.id, r.id);
+    EXECUTE format('CREATE INDEX IF NOT EXISTS idx_%s_people_phone_number_id ON "%s_people"(phone_number_id)', r.id, r.id);
+  END LOOP;
+END; $$;
+`,
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 9. AUDIT LOGS — KVKK Madde 12 Denetim Kaydı
 //    Kim, ne zaman, hangi oturumdan, ne yaptı?
 // ═══════════════════════════════════════════════════════════════════════════
 `
@@ -663,6 +712,46 @@ async function runMigrations() {
       }
     } else {
       console.log('\n⚠️  ENCRYPTION_MASTER_KEY tanımlanmamış — DEK ataması atlanıyor.');
+    }
+
+    // ── Mevcut kullanıcıların webhook bilgilerini phone_numbers'a taşı ──
+    console.log('\n📞 Mevcut kullanıcıların webhook bilgileri phone_numbers tablosuna taşınıyor...');
+    const usersWithWebhook = await client.query(
+      `SELECT id, webhook, connection_type, api_key_hash, api_key_prefix
+       FROM users WHERE webhook IS NOT NULL AND webhook != '' AND role = 'user'`
+    );
+
+    let migratedCount = 0;
+    for (const user of usersWithWebhook.rows) {
+      // Zaten taşınmış mı kontrol et
+      const existing = await client.query(
+        'SELECT id FROM phone_numbers WHERE user_id = $1',
+        [user.id]
+      );
+
+      if (existing.rows.length === 0) {
+        const result = await client.query(
+          `INSERT INTO phone_numbers (user_id, name, webhook, connection_type, api_key_hash, api_key_prefix)
+           VALUES ($1, 'Ana Hat', $2, $3, $4, $5)
+           RETURNING id`,
+          [user.id, user.webhook, user.connection_type || 'whatsapp_business', user.api_key_hash, user.api_key_prefix]
+        );
+        const phoneNumberId = result.rows[0].id;
+
+        // Mevcut people kayıtlarını bu phone_number'a bağla
+        await client.query(
+          `UPDATE "${user.id}_people" SET phone_number_id = $1 WHERE phone_number_id IS NULL`,
+          [phoneNumberId]
+        );
+
+        console.log(`  ✅ User ${user.id} → phone_number ${phoneNumberId} ("Ana Hat") oluşturuldu`);
+        migratedCount++;
+      }
+    }
+    if (migratedCount > 0) {
+      console.log(`📞 ${migratedCount} kullanıcının webhook bilgisi taşındı.`);
+    } else {
+      console.log('📞 Tüm kullanıcıların phone_numbers kaydı zaten mevcut.');
     }
   } finally {
     client.release();

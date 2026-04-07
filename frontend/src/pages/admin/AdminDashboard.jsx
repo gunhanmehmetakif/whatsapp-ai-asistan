@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import FirstLoginModal from '../../components/FirstLoginModal';
 import api from '../../config/api';
@@ -18,16 +18,30 @@ const AdminDashboard = () => {
     fullName: '',
     email: '',
     tel: '',
-    webhook: '',
     role: 'user',
-    connection_type: 'whatsapp_business',
     modules: [],
+    // İlk hat bilgisi
+    phoneName: 'Ana Hat',
+    phoneWebhook: '',
+    phoneConnectionType: 'whatsapp_business',
   });
   const [editUserData, setEditUserData] = useState(null);
   const [createUserError, setCreateUserError] = useState('');
   const [editUserError, setEditUserError] = useState('');
   const [createdUserCredentials, setCreatedUserCredentials] = useState(null);
   const [regeneratedApiKey, setRegeneratedApiKey] = useState(null);
+
+  // Phone number management states
+  const [expandedUserId, setExpandedUserId] = useState(null);
+  const [userPhoneNumbers, setUserPhoneNumbers] = useState([]);
+  const [phoneNumbersLoading, setPhoneNumbersLoading] = useState(false);
+  const [showAddPhoneModal, setShowAddPhoneModal] = useState(false);
+  const [showEditPhoneModal, setShowEditPhoneModal] = useState(false);
+  const [addPhoneUserId, setAddPhoneUserId] = useState(null);
+  const [newPhoneData, setNewPhoneData] = useState({ name: '', webhook: '', phone: '', connection_type: 'whatsapp_business' });
+  const [editPhoneData, setEditPhoneData] = useState(null);
+  const [phoneError, setPhoneError] = useState('');
+  const [phoneApiKeyResult, setPhoneApiKeyResult] = useState(null);
 
   // Modül listesi (backend'den)
   const [availableModules, setAvailableModules] = useState([]);
@@ -74,6 +88,85 @@ const AdminDashboard = () => {
     }
   };
 
+  // Phone number management functions
+  const loadPhoneNumbers = async (userId) => {
+    setPhoneNumbersLoading(true);
+    try {
+      const response = await api.get(`/admin/users/${userId}/phone-numbers`);
+      setUserPhoneNumbers(response.data);
+    } catch (error) {
+      console.error('Phone numbers load error:', error);
+      setUserPhoneNumbers([]);
+    } finally {
+      setPhoneNumbersLoading(false);
+    }
+  };
+
+  const togglePhoneNumbers = async (userId) => {
+    if (expandedUserId === userId) {
+      setExpandedUserId(null);
+      setUserPhoneNumbers([]);
+    } else {
+      setExpandedUserId(userId);
+      await loadPhoneNumbers(userId);
+    }
+  };
+
+  const handleAddPhone = async (e) => {
+    e.preventDefault();
+    setPhoneError('');
+    try {
+      const response = await api.post(`/admin/users/${addPhoneUserId}/phone-numbers`, newPhoneData);
+      if (response.data.apiKey) {
+        setPhoneApiKeyResult({ apiKey: response.data.apiKey, phoneName: newPhoneData.name });
+      }
+      setShowAddPhoneModal(false);
+      setNewPhoneData({ name: '', webhook: '', phone: '', connection_type: 'whatsapp_business' });
+      await loadPhoneNumbers(addPhoneUserId);
+    } catch (error) {
+      setPhoneError(error.response?.data?.error || 'Hat eklenemedi');
+    }
+  };
+
+  const handleUpdatePhone = async (e) => {
+    e.preventDefault();
+    setPhoneError('');
+    try {
+      await api.put(`/admin/phone-numbers/${editPhoneData.id}`, {
+        name: editPhoneData.name,
+        webhook: editPhoneData.webhook,
+        phone: editPhoneData.phone,
+        connection_type: editPhoneData.connection_type,
+      });
+      setShowEditPhoneModal(false);
+      setEditPhoneData(null);
+      if (expandedUserId) await loadPhoneNumbers(expandedUserId);
+    } catch (error) {
+      setPhoneError(error.response?.data?.error || 'Hat güncellenemedi');
+    }
+  };
+
+  const handleDeletePhone = async (phoneId) => {
+    if (!confirm('Bu hattı silmek istediğinize emin misiniz?')) return;
+    try {
+      await api.delete(`/admin/phone-numbers/${phoneId}`);
+      if (expandedUserId) await loadPhoneNumbers(expandedUserId);
+    } catch (error) {
+      alert(error.response?.data?.error || 'Hat silinemedi');
+    }
+  };
+
+  const handleRegeneratePhoneApiKey = async (phoneId, phoneName) => {
+    if (!confirm(`"${phoneName}" hattının API key'i yenilenecek. Eski key geçersiz olacak. Devam edilsin mi?`)) return;
+    try {
+      const response = await api.post(`/admin/phone-numbers/${phoneId}/regenerate-api-key`);
+      setPhoneApiKeyResult({ apiKey: response.data.apiKey, phoneName });
+      if (expandedUserId) await loadPhoneNumbers(expandedUserId);
+    } catch (error) {
+      alert(error.response?.data?.error || 'API key yenilenemedi');
+    }
+  };
+
   const loadUsers = async () => {
     try {
       const response = await api.get('/admin/users');
@@ -104,7 +197,7 @@ const AdminDashboard = () => {
       // Kullanıcı oluşturuldu, credentials'ı göster
       setCreatedUserCredentials(response.data.credentials);
       const defaultModules = availableModules.filter(m => m.is_default).map(m => m.id);
-      setNewUserData({ fullName: '', email: '', tel: '', webhook: '', role: 'user', connection_type: 'whatsapp_business', modules: defaultModules });
+      setNewUserData({ fullName: '', email: '', tel: '', role: 'user', modules: defaultModules, phoneName: 'Ana Hat', phoneWebhook: '', phoneConnectionType: 'whatsapp_business' });
       
       // Listeyi yenile
       loadUsers();
@@ -176,10 +269,8 @@ const AdminDashboard = () => {
       fullName: userData.full_name || '',
       email: userData.email || '',
       tel: userData.tel || '',
-      webhook: userData.webhook || '',
       role: userData.role || 'user',
       isActive: userData.is_active,
-      connection_type: userData.connection_type || 'whatsapp_business',
       modules: Array.isArray(userData.modules) ? [...userData.modules] : [],
     });
     setEditUserError('');
@@ -195,10 +286,8 @@ const AdminDashboard = () => {
         full_name: editUserData.fullName,
         email: editUserData.email,
         tel: editUserData.tel,
-        webhook: editUserData.webhook,
         role: editUserData.role,
         is_active: editUserData.isActive,
-        connection_type: editUserData.connection_type,
       });
 
       // Modül atamalarını ayrı endpoint'te kaydet (sadece admin olmayan kullanıcılar için)
@@ -420,33 +509,41 @@ const AdminDashboard = () => {
                       placeholder="+90 5XX XXX XX XX"
                     />
                   </div>
+                  <hr />
+                  <h6 className="mb-3">📞 İlk Hat Bilgileri</h6>
                   <div className="mb-3">
-                    <label className="form-label">Bağlantı Tipi <span className="text-danger">*</span></label>
-                    <select
-                      className="form-select"
-                      value={newUserData.connection_type}
-                      onChange={(e) => setNewUserData({ ...newUserData, connection_type: e.target.value })}
-                    >
-                      <option value="whatsapp_business">📱 WhatsApp Business API</option>
-                      <option value="evolution_qr">📷 Evolution QR</option>
-                    </select>
-                    <small className="text-muted">
-                      {newUserData.connection_type === 'whatsapp_business'
-                        ? '24 saat kuralı uygulanır, template mesaj desteklenir'
-                        : 'QR ile telefon bağlanır, 24 saat kuralı yoktur'}
-                    </small>
+                    <label className="form-label">Hat Adı <span className="text-danger">*</span></label>
+                    <input
+                      type="text"
+                      className="form-control"
+                      value={newUserData.phoneName}
+                      onChange={(e) => setNewUserData({ ...newUserData, phoneName: e.target.value })}
+                      placeholder="Örn: Ana Hat, Satış Hattı"
+                      required
+                    />
                   </div>
                   <div className="mb-3">
                     <label className="form-label">Webhook URL <span className="text-danger">*</span></label>
                     <input
                       type="url"
                       className="form-control"
-                      value={newUserData.webhook}
-                      onChange={(e) => setNewUserData({ ...newUserData, webhook: e.target.value })}
+                      value={newUserData.phoneWebhook}
+                      onChange={(e) => setNewUserData({ ...newUserData, phoneWebhook: e.target.value })}
                       placeholder="https://n8n.example.com/webhook/..."
                       required
                     />
-                    <small className="text-muted">⚠️ Kullanıcı bu webhook'a mesaj gönderecek</small>
+                    <small className="text-muted">Bu hattın n8n webhook adresi</small>
+                  </div>
+                  <div className="mb-3">
+                    <label className="form-label">Bağlantı Tipi</label>
+                    <select
+                      className="form-select"
+                      value={newUserData.phoneConnectionType}
+                      onChange={(e) => setNewUserData({ ...newUserData, phoneConnectionType: e.target.value })}
+                    >
+                      <option value="whatsapp_business">📱 WhatsApp Business API</option>
+                      <option value="evolution_qr">📷 Evolution QR</option>
+                    </select>
                   </div>
                   <div className="mb-3">
                     <label className="form-label">Rol</label>
@@ -695,19 +792,8 @@ const AdminDashboard = () => {
                     />
                   </div>
                   <div className="mb-3">
-                    <label className="form-label">Webhook URL</label>
-                    <input
-                      type="url"
-                      className="form-control"
-                      value={editUserData.webhook}
-                      onChange={(e) => setEditUserData({ ...editUserData, webhook: e.target.value })}
-                      placeholder="https://n8n.example.com/webhook/..."
-                    />
-                    <small className="text-muted">⚠️ Kullanıcı bu webhook'a mesaj gönderecek</small>
-                  </div>
-                  <div className="mb-3">
                     <label className="form-label">Rol</label>
-                    <select 
+                    <select
                       className="form-select"
                       value={editUserData.role}
                       onChange={(e) => setEditUserData({ ...editUserData, role: e.target.value })}
@@ -716,21 +802,8 @@ const AdminDashboard = () => {
                       <option value="admin">Admin</option>
                     </select>
                   </div>
-                  <div className="mb-3">
-                    <label className="form-label">Bağlantı Tipi</label>
-                    <select
-                      className="form-select"
-                      value={editUserData.connection_type}
-                      onChange={(e) => setEditUserData({ ...editUserData, connection_type: e.target.value })}
-                    >
-                      <option value="whatsapp_business">📱 WhatsApp Business API</option>
-                      <option value="evolution_qr">📷 Evolution QR</option>
-                    </select>
-                    <small className="text-muted">
-                      {editUserData.connection_type === 'whatsapp_business'
-                        ? '24 saat kuralı uygulanır, template mesaj desteklenir'
-                        : 'QR ile telefon bağlanır, 24 saat kuralı yoktur'}
-                    </small>
+                  <div className="alert alert-info mb-3">
+                    <small>📞 Hat yönetimi (webhook, bağlantı tipi) için kullanıcı tablosundaki "Hatlar" butonunu kullanın.</small>
                   </div>
                   <div className="mb-3 form-check">
                     <input
@@ -884,38 +957,31 @@ const AdminDashboard = () => {
                           <th>Ad Soyad</th>
                           <th>Email</th>
                           <th>Telefon</th>
-                          <th>Bağlantı Tipi</th>
-                          <th>Webhook</th>
+                          <th>Hatlar</th>
                           <th>Rol</th>
                           <th>Modüller</th>
                           <th>Durum</th>
-                          <th>API Key</th>
                           <th>Kayıt Tarihi</th>
                           <th>İşlemler</th>
                         </tr>
                       </thead>
                       <tbody>
                         {users.map((u) => (
-                          <tr key={u.id}>
+                          <React.Fragment key={u.id}>
+                          <tr>
                             <td><strong>{u.user_number}</strong></td>
                             <td>{u.full_name || '-'}</td>
                             <td>{u.email}</td>
                             <td>{u.tel || '-'}</td>
                             <td>
-                              {u.connection_type === 'evolution_qr' ? (
-                                <span className="badge bg-info">📷 Evolution QR</span>
-                              ) : (
-                                <span className="badge bg-success">📱 Business API</span>
-                              )}
-                            </td>
-                            <td>
-                              {u.webhook ? (
-                                <span className="badge bg-info" title={u.webhook}>
-                                  🔗 Var
-                                </span>
-                              ) : (
-                                <span className="badge bg-secondary">Yok</span>
-                              )}
+                              <button
+                                className={`btn btn-sm ${expandedUserId === u.id ? 'btn-success' : 'btn-outline-success'}`}
+                                onClick={() => togglePhoneNumbers(u.id)}
+                                title="Hat yönetimi"
+                              >
+                                📞 {Array.isArray(u.phone_numbers) ? u.phone_numbers.length : 0} Hat
+                                {expandedUserId === u.id ? ' ▲' : ' ▼'}
+                              </button>
                             </td>
                             <td>
                               <span className={`badge ${u.role === 'admin' ? 'bg-danger' : 'bg-primary'}`}>
@@ -945,51 +1011,137 @@ const AdminDashboard = () => {
                                 {u.is_active ? 'Aktif' : 'Pasif'}
                               </span>
                             </td>
-                            <td>
-                              {u.api_key_prefix ? (
-                                <span className="badge bg-dark" style={{ fontFamily: 'monospace' }} title="API key mevcut">
-                                  {u.api_key_prefix}...
-                                </span>
-                              ) : (
-                                <span className="badge bg-secondary">Yok</span>
-                              )}
-                            </td>
                             <td>{new Date(u.created_at).toLocaleDateString('tr-TR')}</td>
                             <td>
-                              <button
-                                className="btn btn-primary btn-sm me-2"
-                                onClick={() => handleEditUser(u)}
-                                title="Kullanıcı bilgilerini düzenle"
-                              >
-                                ✏️ Düzenle
-                              </button>
-                              <button
-                                className="btn btn-warning btn-sm me-2"
-                                onClick={() => handleResetPassword(u.id)}
-                                disabled={u.id === user.id}
-                                title="Şifre sıfırla"
-                              >
-                                🔑 Şifre Sıfırla
-                              </button>
-                              {u.role !== 'admin' && (
+                              <div className="d-flex flex-wrap gap-1">
                                 <button
-                                  className="btn btn-info btn-sm me-2"
-                                  onClick={() => handleRegenerateApiKey(u.id)}
-                                  title="API key yenile"
+                                  className="btn btn-primary btn-sm"
+                                  onClick={() => handleEditUser(u)}
+                                  title="Kullanıcı bilgilerini düzenle"
                                 >
-                                  🔄 API Key
+                                  ✏️ Düzenle
                                 </button>
-                              )}
-                              <button
-                                className="btn btn-danger btn-sm"
-                                onClick={() => handleDeleteUser(u.id)}
-                                disabled={u.id === user.id}
-                                title="Kullanıcıyı sil"
-                              >
-                                🗑️ Sil
-                              </button>
+                                <button
+                                  className="btn btn-warning btn-sm"
+                                  onClick={() => handleResetPassword(u.id)}
+                                  disabled={u.id === user.id}
+                                  title="Şifre sıfırla"
+                                >
+                                  🔑 Şifre
+                                </button>
+                                <button
+                                  className="btn btn-danger btn-sm"
+                                  onClick={() => handleDeleteUser(u.id)}
+                                  disabled={u.id === user.id}
+                                  title="Kullanıcıyı sil"
+                                >
+                                  🗑️ Sil
+                                </button>
+                              </div>
                             </td>
                           </tr>
+                          {/* Expanded phone numbers row */}
+                          {expandedUserId === u.id && (
+                            <tr>
+                              <td colSpan="10" className="bg-light p-3">
+                                <div className="d-flex justify-content-between align-items-center mb-2">
+                                  <h6 className="mb-0">📞 {u.full_name || u.email} - Hatlar</h6>
+                                  <button
+                                    className="btn btn-success btn-sm"
+                                    onClick={() => {
+                                      setAddPhoneUserId(u.id);
+                                      setNewPhoneData({ name: '', webhook: '', phone: '', connection_type: 'whatsapp_business' });
+                                      setPhoneError('');
+                                      setShowAddPhoneModal(true);
+                                    }}
+                                  >
+                                    ➕ Yeni Hat Ekle
+                                  </button>
+                                </div>
+                                {phoneNumbersLoading ? (
+                                  <div className="text-center py-2"><div className="spinner-border spinner-border-sm" /></div>
+                                ) : userPhoneNumbers.length === 0 ? (
+                                  <p className="text-muted mb-0">Henüz hat eklenmemiş.</p>
+                                ) : (
+                                  <table className="table table-sm table-bordered mb-0">
+                                    <thead>
+                                      <tr>
+                                        <th>Hat Adı</th>
+                                        <th>Telefon</th>
+                                        <th>Bağlantı Tipi</th>
+                                        <th>Webhook</th>
+                                        <th>API Key</th>
+                                        <th>Durum</th>
+                                        <th>İşlemler</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody>
+                                      {userPhoneNumbers.map(pn => (
+                                        <tr key={pn.id}>
+                                          <td><strong>{pn.name}</strong></td>
+                                          <td>{pn.phone || '-'}</td>
+                                          <td>
+                                            {pn.connection_type === 'evolution_qr' ? (
+                                              <span className="badge bg-info">📷 Evolution QR</span>
+                                            ) : (
+                                              <span className="badge bg-success">📱 Business API</span>
+                                            )}
+                                          </td>
+                                          <td>
+                                            <span className="badge bg-info" title={pn.webhook} style={{maxWidth: '150px', overflow: 'hidden', textOverflow: 'ellipsis', display: 'inline-block'}}>
+                                              🔗 {pn.webhook?.substring(0, 30)}...
+                                            </span>
+                                          </td>
+                                          <td>
+                                            {pn.api_key_prefix ? (
+                                              <span className="badge bg-dark" style={{ fontFamily: 'monospace' }}>{pn.api_key_prefix}...</span>
+                                            ) : (
+                                              <span className="badge bg-secondary">Yok</span>
+                                            )}
+                                          </td>
+                                          <td>
+                                            <span className={`badge ${pn.is_active ? 'bg-success' : 'bg-secondary'}`}>
+                                              {pn.is_active ? 'Aktif' : 'Pasif'}
+                                            </span>
+                                          </td>
+                                          <td>
+                                            <div className="d-flex flex-wrap gap-1">
+                                              <button
+                                                className="btn btn-primary btn-sm"
+                                                onClick={() => {
+                                                  setEditPhoneData({ ...pn });
+                                                  setPhoneError('');
+                                                  setShowEditPhoneModal(true);
+                                                }}
+                                                title="Düzenle"
+                                              >
+                                                ✏️
+                                              </button>
+                                              <button
+                                                className="btn btn-info btn-sm"
+                                                onClick={() => handleRegeneratePhoneApiKey(pn.id, pn.name)}
+                                                title="API Key Yenile"
+                                              >
+                                                🔄 Key
+                                              </button>
+                                              <button
+                                                className="btn btn-danger btn-sm"
+                                                onClick={() => handleDeletePhone(pn.id)}
+                                                title="Sil"
+                                              >
+                                                🗑️
+                                              </button>
+                                            </div>
+                                          </td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                )}
+                              </td>
+                            </tr>
+                          )}
+                          </React.Fragment>
                         ))}
                       </tbody>
                     </table>
@@ -1104,6 +1256,184 @@ const AdminDashboard = () => {
           </div>
         </div>
       </div>
+
+      {/* Hat Ekleme Modal */}
+      {showAddPhoneModal && (
+        <div className="modal show d-block" style={{ backgroundColor: 'rgba(0,0,0,0.5)' }} tabIndex="-1">
+          <div className="modal-dialog">
+            <div className="modal-content">
+              <div className="modal-header">
+                <h5 className="modal-title">📞 Yeni Hat Ekle</h5>
+                <button type="button" className="btn-close" onClick={() => setShowAddPhoneModal(false)}></button>
+              </div>
+              <form onSubmit={handleAddPhone}>
+                <div className="modal-body">
+                  <div className="mb-3">
+                    <label className="form-label">Hat Adı <span className="text-danger">*</span></label>
+                    <input
+                      type="text"
+                      className="form-control"
+                      value={newPhoneData.name}
+                      onChange={(e) => setNewPhoneData({ ...newPhoneData, name: e.target.value })}
+                      placeholder="Örn: Satış Hattı, Destek Hattı"
+                      required
+                    />
+                  </div>
+                  <div className="mb-3">
+                    <label className="form-label">Telefon Numarası</label>
+                    <input
+                      type="text"
+                      className="form-control"
+                      value={newPhoneData.phone}
+                      onChange={(e) => setNewPhoneData({ ...newPhoneData, phone: e.target.value })}
+                      placeholder="+90 5XX XXX XX XX"
+                    />
+                  </div>
+                  <div className="mb-3">
+                    <label className="form-label">Webhook URL <span className="text-danger">*</span></label>
+                    <input
+                      type="url"
+                      className="form-control"
+                      value={newPhoneData.webhook}
+                      onChange={(e) => setNewPhoneData({ ...newPhoneData, webhook: e.target.value })}
+                      placeholder="https://n8n.example.com/webhook/..."
+                      required
+                    />
+                  </div>
+                  <div className="mb-3">
+                    <label className="form-label">Bağlantı Tipi</label>
+                    <select
+                      className="form-select"
+                      value={newPhoneData.connection_type}
+                      onChange={(e) => setNewPhoneData({ ...newPhoneData, connection_type: e.target.value })}
+                    >
+                      <option value="whatsapp_business">📱 WhatsApp Business API</option>
+                      <option value="evolution_qr">📷 Evolution QR</option>
+                    </select>
+                  </div>
+                  {phoneError && (
+                    <div className="alert alert-danger"><strong>❌</strong> {phoneError}</div>
+                  )}
+                </div>
+                <div className="modal-footer">
+                  <button type="button" className="btn btn-secondary" onClick={() => setShowAddPhoneModal(false)}>İptal</button>
+                  <button type="submit" className="btn btn-success">Hat Ekle</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Hat Düzenleme Modal */}
+      {showEditPhoneModal && editPhoneData && (
+        <div className="modal show d-block" style={{ backgroundColor: 'rgba(0,0,0,0.5)' }} tabIndex="-1">
+          <div className="modal-dialog">
+            <div className="modal-content">
+              <div className="modal-header">
+                <h5 className="modal-title">✏️ Hat Düzenle - {editPhoneData.name}</h5>
+                <button type="button" className="btn-close" onClick={() => setShowEditPhoneModal(false)}></button>
+              </div>
+              <form onSubmit={handleUpdatePhone}>
+                <div className="modal-body">
+                  <div className="mb-3">
+                    <label className="form-label">Hat Adı <span className="text-danger">*</span></label>
+                    <input
+                      type="text"
+                      className="form-control"
+                      value={editPhoneData.name}
+                      onChange={(e) => setEditPhoneData({ ...editPhoneData, name: e.target.value })}
+                      required
+                    />
+                  </div>
+                  <div className="mb-3">
+                    <label className="form-label">Telefon Numarası</label>
+                    <input
+                      type="text"
+                      className="form-control"
+                      value={editPhoneData.phone || ''}
+                      onChange={(e) => setEditPhoneData({ ...editPhoneData, phone: e.target.value })}
+                    />
+                  </div>
+                  <div className="mb-3">
+                    <label className="form-label">Webhook URL <span className="text-danger">*</span></label>
+                    <input
+                      type="url"
+                      className="form-control"
+                      value={editPhoneData.webhook}
+                      onChange={(e) => setEditPhoneData({ ...editPhoneData, webhook: e.target.value })}
+                      required
+                    />
+                  </div>
+                  <div className="mb-3">
+                    <label className="form-label">Bağlantı Tipi</label>
+                    <select
+                      className="form-select"
+                      value={editPhoneData.connection_type}
+                      onChange={(e) => setEditPhoneData({ ...editPhoneData, connection_type: e.target.value })}
+                    >
+                      <option value="whatsapp_business">📱 WhatsApp Business API</option>
+                      <option value="evolution_qr">📷 Evolution QR</option>
+                    </select>
+                  </div>
+                  {phoneError && (
+                    <div className="alert alert-danger"><strong>❌</strong> {phoneError}</div>
+                  )}
+                </div>
+                <div className="modal-footer">
+                  <button type="button" className="btn btn-secondary" onClick={() => setShowEditPhoneModal(false)}>İptal</button>
+                  <button type="submit" className="btn btn-primary">Güncelle</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Hat API Key Sonuç Modal */}
+      {phoneApiKeyResult && (
+        <div className="modal show d-block" style={{ backgroundColor: 'rgba(0,0,0,0.8)' }} tabIndex="-1">
+          <div className="modal-dialog modal-dialog-centered">
+            <div className="modal-content">
+              <div className="modal-header bg-info text-white">
+                <h5 className="modal-title">🔑 Hat API Key - {phoneApiKeyResult.phoneName}</h5>
+              </div>
+              <div className="modal-body">
+                <div className="alert alert-warning">
+                  <strong>⚠️ ÖNEMLİ:</strong> Bu key bir daha gösterilmeyecektir! Şimdi kopyalayın.
+                </div>
+                <div className="mb-3">
+                  <strong>API Key:</strong>
+                  <div className="input-group mt-1">
+                    <input
+                      type="text"
+                      className="form-control fw-bold"
+                      value={phoneApiKeyResult.apiKey}
+                      readOnly
+                      style={{ fontSize: '0.85rem', fontFamily: 'monospace' }}
+                    />
+                    <button
+                      className="btn btn-outline-secondary"
+                      onClick={() => navigator.clipboard.writeText(phoneApiKeyResult.apiKey)}
+                    >
+                      📋 Kopyala
+                    </button>
+                  </div>
+                </div>
+                <div className="alert alert-info">
+                  <strong>n8n'de güncelle:</strong><br />
+                  Authorization header: <code>Bearer {phoneApiKeyResult.apiKey}</code>
+                </div>
+              </div>
+              <div className="modal-footer">
+                <button type="button" className="btn btn-primary" onClick={() => setPhoneApiKeyResult(null)}>
+                  Kopyaladım, Kapat
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 };
