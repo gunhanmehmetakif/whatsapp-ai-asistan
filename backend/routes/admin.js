@@ -784,8 +784,8 @@ router.post('/users/:id/phone-numbers', verifyToken, isAdmin, [
 // Numara güncelle
 router.put('/phone-numbers/:phoneId', verifyToken, isAdmin, [
   body('name').optional().trim().notEmpty().isLength({ max: 100 }),
-  body('phone').optional().isString().isLength({ max: 20 }),
-  body('webhook').optional().isURL().withMessage('Geçerli bir URL girin'),
+  body('phone').optional({ values: 'falsy' }).isString().isLength({ max: 20 }),
+  body('webhook').optional({ values: 'falsy' }).isURL().withMessage('Geçerli bir URL girin'),
   body('connection_type').optional().isIn(['whatsapp_business', 'evolution_qr']),
 ], async (req, res) => {
   try {

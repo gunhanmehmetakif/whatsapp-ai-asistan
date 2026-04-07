@@ -622,7 +622,7 @@ router.post('/send-template', verifyToken, [
     await pool.query(
       `INSERT INTO "${userId}_people" (session_id, phone_number_id, updated_at)
        VALUES ($1, $2, NOW())
-       ON CONFLICT (session_id, phone_number_id) DO UPDATE SET updated_at = NOW()`,
+       ON CONFLICT (session_id, phone_number_id) WHERE session_id IS NOT NULL DO UPDATE SET updated_at = NOW()`,
       [session_id, phone_number_id]
     );
 
@@ -976,7 +976,7 @@ router.post('/new-chat', verifyToken, [
     const result = await pool.query(
       `INSERT INTO "${userId}_people" (session_id, phone_number_id, name, created_at, updated_at)
        VALUES ($1, $2, $3, NOW(), NOW())
-       ON CONFLICT (session_id, phone_number_id) DO UPDATE
+       ON CONFLICT (session_id, phone_number_id) WHERE session_id IS NOT NULL DO UPDATE
          SET updated_at = NOW(),
              name = COALESCE(EXCLUDED.name, "${userId}_people".name)
        RETURNING *`,
@@ -1013,12 +1013,22 @@ router.post('/new-chat', verifyToken, [
       mesaj: decryptText(extra.last_message_data.mesaj, dek),
     } : null;
 
+    // Hat adını al
+    const phoneNameResult = await pool.query(
+      'SELECT name as phone_number_name, phone as phone_number_phone, connection_type FROM phone_numbers WHERE id = $1',
+      [phone_number_id]
+    );
+    const phoneInfo = phoneNameResult.rows[0] || {};
+
     const fullPerson = {
       ...person,
       name: decryptText(person.name, dek),
       bilgi: decryptText(person.bilgi, dek),
       unread_count: extra.unread_count,
       last_message_data: decryptedLastMsg,
+      phone_number_name: phoneInfo.phone_number_name || null,
+      phone_number_phone: phoneInfo.phone_number_phone || null,
+      connection_type: phoneInfo.connection_type || null,
     };
 
     res.json({ success: true, data: fullPerson });
@@ -1042,6 +1052,7 @@ router.get('/people', verifyToken, async (req, res) => {
         p.*,
         pn.name as phone_number_name,
         pn.phone as phone_number_phone,
+        pn.connection_type as connection_type,
         COALESCE(
           (SELECT COUNT(*)
            FROM "${userId}_chat" c

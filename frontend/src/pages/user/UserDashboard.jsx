@@ -379,9 +379,13 @@ const UserDashboard = () => {
       }
       const existsInList = people.find(p => matchPerson(p, message));
       if (!existsInList) {
+        const matchedPhone = phoneNumbers.find(pn => pn.id === message.phone_number_id);
         const newPerson = {
           session_id: message.session_id,
           phone_number_id: message.phone_number_id,
+          phone_number_name: matchedPhone?.name || null,
+          phone_number_phone: matchedPhone?.phone || null,
+          connection_type: matchedPhone?.connection_type || null,
           name: message.session_id,
           last_message_at: message.zaman || new Date().toISOString(),
           last_message_data: {
@@ -1245,7 +1249,7 @@ const UserDashboard = () => {
 
                   <MessageInput
                     selectedSession={selectedSession}
-                    connectionType={user?.connectionType}
+                    connectionType={selectedSession?.connection_type || user?.connectionType}
                     messageText={messageText}
                     setMessageText={setMessageText}
                     selectedFile={selectedFile}
