@@ -54,7 +54,7 @@ const upload = multer({
 router.post('/incoming', verifyWebhookKey, [
   body('session_id').optional().isString(),
   body('lid').optional().isString(),    // evolution_qr gizli numara (@lid formatı)
-  body('mesaj_formatı').isIn(['text', 'image', 'file', 'video', 'audio', 'location', 'sticker']).withMessage('Geçersiz mesaj formatı'),
+  body('mesaj_formatı').isIn(['text', 'image', 'file', 'document', 'video', 'audio', 'location', 'sticker']).withMessage('Geçersiz mesaj formatı'),
   body('mesaj_id').optional().isString(),
   body('context_id').optional().isString(), // Yanıtlanan mesajın whatsapp_message_id'si
   body('mesaj_içeriği').optional().isString(),
@@ -75,10 +75,12 @@ router.post('/incoming', verifyWebhookKey, [
   const kullancı_id = req.webhookUser.id;
 
   const { 
-    session_id, lid, mesaj_formatı, mesaj_id, mesaj_içeriği,
+    session_id, lid, mesaj_id, mesaj_içeriği,
     file_base64, file_url, file_name, file_type, context_id,
     latitude, longitude, location_name
   } = req.body;
+  // WhatsApp 'document' → sistemde 'file' olarak normalize et
+  const mesaj_formatı = req.body.mesaj_formatı === 'document' ? 'file' : req.body.mesaj_formatı;
 
   // Konum mesajı için lat/lng zorunlu
   if (mesaj_formatı === 'location' && (latitude == null || longitude == null)) {
@@ -742,7 +744,7 @@ router.post('/send-template', verifyToken, [
  */
 router.post('/send', verifyToken, [
   body('session_id').notEmpty().withMessage('Session ID gerekli'),
-  body('mesaj_formatı').optional().isIn(['text', 'image', 'file', 'video', 'audio']).withMessage('Geçersiz mesaj formatı'),
+  body('mesaj_formatı').optional().isIn(['text', 'image', 'file', 'document', 'video', 'audio']).withMessage('Geçersiz mesaj formatı'),
   body('mesaj_içeriği').notEmpty().withMessage('Mesaj içeriği boş olamaz'),
   body('replied_to_whatsapp_id').optional().isString(), // Operatörün yanıtladığı mesajın whatsapp_message_id'si
 ], async (req, res) => {
