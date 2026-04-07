@@ -1,4 +1,4 @@
-import { MessageSquare, ListOrdered } from 'lucide-react';
+import { MessageSquare, ListOrdered, ShoppingCart } from 'lucide-react';
 
 // Frontend modül konfigürasyonu — ID, etiket, ikon, route
 // Backend'deki `modules` tablosuyla senkron kalmalı
@@ -19,9 +19,17 @@ export const MODULE_CONFIG = {
     path: '/m/queue',
     color: 'blue',
   },
+  orders: {
+    id: 'orders',
+    label: 'Siparişler',
+    description: 'Sipariş yönetimi ve takibi',
+    icon: ShoppingCart,
+    path: '/m/orders',
+    color: 'orange',
+  },
 };
 
 // Sıralı modül listesi (Navbar, Home vs. için)
-export const MODULE_ORDER = ['chat', 'queue'];
+export const MODULE_ORDER = ['chat', 'queue', 'orders'];
 
 export const getModuleConfig = (moduleId) => MODULE_CONFIG[moduleId] || null;

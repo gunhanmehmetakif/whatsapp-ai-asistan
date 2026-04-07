@@ -637,6 +637,7 @@ $$;
 
 -- Eski logları temizleme fonksiyonu (retention policy)
 CREATE OR REPLACE FUNCTION cleanup_old_audit_logs()
+
 RETURNS INTEGER AS $$
 DECLARE
     deleted_count INTEGER := 0;
@@ -667,6 +668,102 @@ BEGIN
     RETURN deleted_count;
 END;
 $$ LANGUAGE plpgsql;
+`,
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 10. ORDERS — Sipariş Modülü
+//     Her kullanıcı için {id}_orders tablosu oluşturulur (chat paterniyle aynı)
+//     Şifreli alanlar: customer_name, customer_phone, delivery_address, products, note
+// ═══════════════════════════════════════════════════════════════════════════
+`
+-- Modül tanımını ekle
+INSERT INTO modules (id, label, icon, sort_order, is_default) VALUES
+    ('orders', 'Siparişler', 'ShoppingCart', 3, false)
+ON CONFLICT (id) DO NOTHING;
+
+-- ── Trigger: Yeni kullanıcı → otomatik orders tablosu oluşturma ──
+CREATE OR REPLACE FUNCTION create_user_orders_table()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF NEW.role = 'admin' THEN RETURN NEW; END IF;
+
+    EXECUTE format('
+        CREATE TABLE IF NOT EXISTS "%s_orders" (
+            id               SERIAL PRIMARY KEY,
+            customer_name    TEXT,
+            customer_phone   TEXT,
+            delivery_address TEXT,
+            products         TEXT,
+            payment_type     VARCHAR(50) DEFAULT ''other''
+                             CHECK (payment_type IN (''cash'',''card'',''transfer'',''other'')),
+            status           VARCHAR(50) DEFAULT ''beklemede''
+                             CHECK (status IN (''beklemede'',''onaylandi'',''odeme_alindi'',''kargoya_verildi'',''teslim_edildi'',''iptal'')),
+            note             TEXT,
+            created_at       TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at       TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )', NEW.id);
+
+    EXECUTE format('CREATE INDEX IF NOT EXISTS idx_%s_orders_status     ON "%s_orders"(status)',           NEW.id, NEW.id);
+    EXECUTE format('CREATE INDEX IF NOT EXISTS idx_%s_orders_created_at ON "%s_orders"(created_at DESC)', NEW.id, NEW.id);
+
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trigger_create_user_orders_table ON users;
+CREATE TRIGGER trigger_create_user_orders_table
+    AFTER INSERT ON users FOR EACH ROW
+    EXECUTE FUNCTION create_user_orders_table();
+
+-- ── Manuel çağrı: Mevcut kullanıcılar için orders tablosu oluşturma ──
+CREATE OR REPLACE FUNCTION create_orders_table_for_existing_users()
+RETURNS void AS $$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN SELECT id FROM users WHERE role = ''user'' LOOP
+        EXECUTE format(''
+            CREATE TABLE IF NOT EXISTS "%s_orders" (
+                id               SERIAL PRIMARY KEY,
+                customer_name    TEXT,
+                customer_phone   TEXT,
+                delivery_address TEXT,
+                products         TEXT,
+                payment_type     VARCHAR(50) DEFAULT ''''other''''
+                                 CHECK (payment_type IN (''''cash'''',''''card'''',''''transfer'''',''''other'''')),
+                status           VARCHAR(50) DEFAULT ''''beklemede''''
+                                 CHECK (status IN (''''beklemede'''',''''onaylandi'''',''''odeme_alindi'''',''''kargoya_verildi'''',''''teslim_edildi'''',''''iptal'''')),
+                note             TEXT,
+                created_at       TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at       TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )'', r.id);
+        EXECUTE format(''CREATE INDEX IF NOT EXISTS idx_%s_orders_status     ON "%s_orders"(status)'',           r.id, r.id);
+        EXECUTE format(''CREATE INDEX IF NOT EXISTS idx_%s_orders_created_at ON "%s_orders"(created_at DESC)'', r.id, r.id);
+    END LOOP;
+END;
+$$ LANGUAGE plpgsql;
+
+-- Mevcut kullanıcılar için tabloları hemen oluştur
+DO $$ DECLARE r RECORD; BEGIN
+  FOR r IN SELECT id FROM users WHERE role = 'user' LOOP
+    EXECUTE format('
+        CREATE TABLE IF NOT EXISTS "%s_orders" (
+            id               SERIAL PRIMARY KEY,
+            customer_name    TEXT,
+            customer_phone   TEXT,
+            delivery_address TEXT,
+            products         TEXT,
+            payment_type     VARCHAR(50) DEFAULT ''other''
+                             CHECK (payment_type IN (''cash'',''card'',''transfer'',''other'')),
+            status           VARCHAR(50) DEFAULT ''beklemede''
+                             CHECK (status IN (''beklemede'',''onaylandi'',''odeme_alindi'',''kargoya_verildi'',''teslim_edildi'',''iptal'')),
+            note             TEXT,
+            created_at       TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at       TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )', r.id);
+    EXECUTE format('CREATE INDEX IF NOT EXISTS idx_%s_orders_status     ON "%s_orders"(status)',           r.id, r.id);
+    EXECUTE format('CREATE INDEX IF NOT EXISTS idx_%s_orders_created_at ON "%s_orders"(created_at DESC)', r.id, r.id);
+  END LOOP;
+END; $$;
 `,
 
 ];

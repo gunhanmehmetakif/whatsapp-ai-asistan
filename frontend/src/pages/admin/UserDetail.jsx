@@ -473,6 +473,56 @@ const UserDetail = () => {
 
             {/* Ek bilgi kartı */}
             <div className="card mt-4">
+              <div className="card-header d-flex justify-content-between align-items-center">
+                <h5 className="mb-0">🔑 Kullanıcı API Key (Sipariş Erişimi)</h5>
+                <button
+                  className="btn btn-warning btn-sm"
+                  onClick={async () => {
+                    if (!confirm('Kullanıcının API key\'i yenilenecek. Eski key geçersiz olacak. Devam?')) return;
+                    try {
+                      const response = await api.post(`/admin/users/${id}/regenerate-api-key`);
+                      setRegeneratedApiKey(response.data.apiKey);
+                    } catch (err) {
+                      alert(err.response?.data?.error || 'API key yenilenemedi');
+                    }
+                  }}
+                >
+                  🔄 Key Yenile
+                </button>
+              </div>
+              <div className="card-body">
+                {regeneratedApiKey ? (
+                  <div className="alert alert-success mb-0">
+                    <strong>Yeni API Key:</strong>
+                    <div className="d-flex gap-2 mt-2 align-items-center">
+                      <code className="bg-dark text-white px-3 py-2 rounded flex-grow-1" style={{ wordBreak: 'break-all' }}>
+                        {regeneratedApiKey}
+                      </code>
+                      <button
+                        className="btn btn-outline-secondary btn-sm"
+                        onClick={() => { navigator.clipboard.writeText(regeneratedApiKey); }}
+                      >
+                        📋 Kopyala
+                      </button>
+                    </div>
+                    <small className="text-danger d-block mt-2">⚠️ Bu key sadece bir kez gösterilir. Şimdi kopyalayın!</small>
+                  </div>
+                ) : (
+                  <div className="d-flex align-items-center gap-2">
+                    <span className="text-muted">Prefix:</span>
+                    {userData.api_key_prefix ? (
+                      <span className="badge bg-dark" style={{ fontFamily: 'monospace' }}>{userData.api_key_prefix}...</span>
+                    ) : (
+                      <span className="badge bg-secondary">Henüz oluşturulmamış</span>
+                    )}
+                    <small className="text-muted ms-2">Bu key ile dışardan sipariş oluşturma/sorgulama yapılır.</small>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Ek bilgi kartı */}
+            <div className="card mt-4">
               <div className="card-header"><h5 className="mb-0">ℹ️ Bilgiler</h5></div>
               <div className="card-body">
                 <table className="table table-sm mb-0">

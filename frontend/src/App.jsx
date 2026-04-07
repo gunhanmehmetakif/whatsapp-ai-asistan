@@ -18,6 +18,7 @@ const UserDashboard = lazy(() => import('./pages/user/UserDashboard'));
 const Profile = lazy(() => import('./pages/user/Profile'));
 const Home = lazy(() => import('./pages/Home'));
 const QueueDashboard = lazy(() => import('./pages/queue/QueueDashboard'));
+const OrdersDashboard = lazy(() => import('./pages/orders/OrdersDashboard'));
 
 // Sayfa yüklenirken gösterilecek fallback
 const PageLoader = () => (
@@ -123,6 +124,14 @@ function App() {
               element={
                 <ShelledModule moduleId="queue">
                   <QueueDashboard />
+                </ShelledModule>
+              }
+            />
+            <Route
+              path="/m/orders"
+              element={
+                <ShelledModule moduleId="orders">
+                  <OrdersDashboard />
                 </ShelledModule>
               }
             />

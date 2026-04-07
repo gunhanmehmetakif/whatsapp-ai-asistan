@@ -136,6 +136,7 @@ const messageRoutes = require('./routes/messages');
 const preferencesRoutes = require('./routes/preferences');
 const supportRoutes = require('./routes/support');
 const pushRoutes = require('./routes/push');
+const ordersRoutes = require('./routes/orders');
 const { verifyToken } = require('./middleware/auth');
 
 // ─── Bildirim Sayacı Yardımcı Fonksiyon ─────────────────────────────────────
@@ -217,6 +218,8 @@ app.use('/api/auth', authLimiter, authRoutes);
 app.use('/api/messages/incoming', webhookLimiter);
 app.use('/api/messages/reaction', webhookLimiter);
 app.use('/api/messages/webhook', webhookLimiter);
+app.use('/api/orders/incoming', webhookLimiter);
+app.use('/api/orders/webhook', webhookLimiter);
 
 // KVKK: Tüm API route'larına genel rate limit (webhook'lardan SONRA — webhook kendi limiter'ını kullanır)
 app.use('/api', apiLimiter);
@@ -228,6 +231,7 @@ app.use('/api/messages', messageRoutes);
 app.use('/api/preferences', preferencesRoutes);
 app.use('/api/support', supportRoutes);
 app.use('/api/push', pushRoutes);
+app.use('/api/orders', ordersRoutes);
 
 // ─── Bildirim Sayacı Endpoint ───────────────────────────────────────────────
 // GET /api/notifications/counts — Kullanıcının tüm modüllerindeki okunmamış bildirim sayıları
