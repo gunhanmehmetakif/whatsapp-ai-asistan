@@ -715,33 +715,6 @@ CREATE TRIGGER trigger_create_user_orders_table
     AFTER INSERT ON users FOR EACH ROW
     EXECUTE FUNCTION create_user_orders_table();
 
--- ── Manuel çağrı: Mevcut kullanıcılar için orders tablosu oluşturma ──
-CREATE OR REPLACE FUNCTION create_orders_table_for_existing_users()
-RETURNS void AS $$
-DECLARE r RECORD;
-BEGIN
-    FOR r IN SELECT id FROM users WHERE role = ''user'' LOOP
-        EXECUTE format(''
-            CREATE TABLE IF NOT EXISTS "%s_orders" (
-                id               SERIAL PRIMARY KEY,
-                customer_name    TEXT,
-                customer_phone   TEXT,
-                delivery_address TEXT,
-                products         TEXT,
-                payment_type     VARCHAR(50) DEFAULT ''''other''''
-                                 CHECK (payment_type IN (''''cash'''',''''card'''',''''transfer'''',''''other'''')),
-                status           VARCHAR(50) DEFAULT ''''beklemede''''
-                                 CHECK (status IN (''''beklemede'''',''''onaylandi'''',''''odeme_alindi'''',''''kargoya_verildi'''',''''teslim_edildi'''',''''iptal'''')),
-                note             TEXT,
-                created_at       TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at       TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )'', r.id);
-        EXECUTE format(''CREATE INDEX IF NOT EXISTS idx_%s_orders_status     ON "%s_orders"(status)'',           r.id, r.id);
-        EXECUTE format(''CREATE INDEX IF NOT EXISTS idx_%s_orders_created_at ON "%s_orders"(created_at DESC)'', r.id, r.id);
-    END LOOP;
-END;
-$$ LANGUAGE plpgsql;
-
 -- Mevcut kullanıcılar için tabloları hemen oluştur
 DO $$ DECLARE r RECORD; BEGIN
   FOR r IN SELECT id FROM users WHERE role = 'user' LOOP
