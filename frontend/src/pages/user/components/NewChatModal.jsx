@@ -50,12 +50,13 @@ const getInitialCountry = () => {
   return COUNTRIES[0]; // TR
 };
 
-const NewChatModal = ({ show, onClose, onSuccess }) => {
+const NewChatModal = ({ show, onClose, onSuccess, phoneNumbers = [] }) => {
   const [selectedCountry, setSelectedCountry] = useState(getInitialCountry);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [phoneNumber, setPhoneNumber] = useState('');
   const [name, setName] = useState('');
+  const [selectedPhoneNumberId, setSelectedPhoneNumberId] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const phoneInputRef = useRef(null);
@@ -69,6 +70,10 @@ const NewChatModal = ({ show, onClose, onSuccess }) => {
       setError('');
       setDropdownOpen(false);
       setSearch('');
+      // İlk aktif hat'ı seç
+      if (phoneNumbers.length > 0 && !selectedPhoneNumberId) {
+        setSelectedPhoneNumberId(phoneNumbers[0].id);
+      }
       setTimeout(() => phoneInputRef.current?.focus(), 100);
     }
   }, [show]);
@@ -143,6 +148,7 @@ const NewChatModal = ({ show, onClose, onSuccess }) => {
     try {
       const response = await api.post('/messages/new-chat', {
         phone_number: fullNumber,
+        phone_number_id: selectedPhoneNumberId,
         name: name.trim() || undefined,
       });
 
@@ -271,6 +277,24 @@ const NewChatModal = ({ show, onClose, onSuccess }) => {
               Ülke kodunu seç, ardından yerel numarayı gir (başına 0 ekleme)
             </p>
           </div>
+
+          {/* Hat seçici (birden fazla hat varsa) */}
+          {phoneNumbers.length > 1 && (
+            <div>
+              <label className="block text-sm font-medium text-gray-700 dark:text-d-text mb-1.5">
+                Hat
+              </label>
+              <select
+                value={selectedPhoneNumberId || ''}
+                onChange={(e) => setSelectedPhoneNumberId(parseInt(e.target.value, 10))}
+                className="w-full px-4 py-2.5 rounded-xl border border-gray-300 dark:border-d-border bg-gray-50 dark:bg-d-search text-gray-900 dark:text-d-text focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 transition-all text-sm"
+              >
+                {phoneNumbers.map(pn => (
+                  <option key={pn.id} value={pn.id}>{pn.name}{pn.phone ? ` (${pn.phone})` : ''}</option>
+                ))}
+              </select>
+            </div>
+          )}
 
           {/* İsim (opsiyonel) */}
           <div>

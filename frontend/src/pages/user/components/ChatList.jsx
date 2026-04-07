@@ -1,8 +1,14 @@
-import { Search, MessageSquarePlus, Loader2 } from 'lucide-react';
+import { Search, MessageSquarePlus, Loader2, Phone } from 'lucide-react';
 import MobileMenuButton from '../../../components/MobileMenuButton';
 import { formatMessageTime } from '../utils/chatUtils';
 
-const ChatItem = ({ chat, isSelected, onSelect, onContextMenu, renderLastMessage, formatTime }) => {
+// Hat badge renkleri (index bazlı)
+const PHONE_COLORS = [
+  'bg-blue-500', 'bg-purple-500', 'bg-orange-500', 'bg-pink-500',
+  'bg-teal-500', 'bg-indigo-500', 'bg-red-500', 'bg-cyan-500'
+];
+
+const ChatItem = ({ chat, isSelected, onSelect, onContextMenu, renderLastMessage, formatTime, phoneNumbers }) => {
   return (
     <div
       onClick={() => onSelect(chat)}
@@ -41,12 +47,21 @@ const ChatItem = ({ chat, isSelected, onSelect, onContextMenu, renderLastMessage
               </svg>
             )}
           </div>
-          <span className={`text-xs font-semibold ${(chat.unread_count && parseInt(chat.unread_count) > 0) ? 'text-emerald-600' : 'text-gray-500 dark:text-d-muted'}`}>
+          <span className={`text-xs font-semibold ${(chat.unread_count && parseInt(chat.unread_count, 10) > 0) ? 'text-emerald-600' : 'text-gray-500 dark:text-d-muted'}`}>
             {formatTime(chat.last_message_at)}
           </span>
         </div>
         <div className="flex justify-between items-center">
-          {renderLastMessage(chat)}
+          <div className="flex items-center gap-1 flex-1 min-w-0">
+            {phoneNumbers && phoneNumbers.length > 1 && chat.phone_number_name && (
+              <span className={`text-[10px] text-white px-1.5 py-0.5 rounded-sm shrink-0 ${
+                PHONE_COLORS[(phoneNumbers.findIndex(pn => pn.id === chat.phone_number_id) || 0) % PHONE_COLORS.length]
+              }`}>
+                {chat.phone_number_name}
+              </span>
+            )}
+            {renderLastMessage(chat)}
+          </div>
           <div className="flex items-center gap-2">
             {chat.is_archived && (
               <span className="flex items-center justify-center h-5 text-xs text-white font-semibold px-2 py-0.5 bg-gray-500 rounded">
@@ -78,6 +93,9 @@ const ChatList = ({
   renderLastMessage,
   loadingPeople = false,
   onNewChat,
+  phoneNumbers = [],
+  phoneFilter,
+  setPhoneFilter,
 }) => {
   return (
     <section className="flex flex-col bg-white dark:bg-d-panel border-r border-gray-200 dark:border-d-border h-full">
@@ -100,15 +118,30 @@ const ChatList = ({
         </div>
       </header>
       <div className="p-2 bg-white dark:bg-d-panel">
-        <div className="relative flex items-center bg-gray-50 dark:bg-d-search rounded-lg px-3 py-2 focus-within:bg-white dark:focus-within:bg-d-search/80 focus-within:ring-2 focus-within:ring-emerald-500/30 transition-all">
-          <Search className="w-4 h-4 text-gray-500 dark:text-d-muted mr-3" />
-          <input
-            className="bg-transparent border-none focus:ring-0 text-sm w-full p-0 placeholder:text-gray-500 dark:placeholder:text-d-muted text-gray-900 dark:text-d-text focus:outline-none"
-            placeholder="Sohbet ara veya yeni sohbet başlat"
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-          />
+        <div className="flex items-center gap-2">
+          <div className="relative flex items-center flex-1 bg-gray-50 dark:bg-d-search rounded-lg px-3 py-2 focus-within:bg-white dark:focus-within:bg-d-search/80 focus-within:ring-2 focus-within:ring-emerald-500/30 transition-all">
+            <Search className="w-4 h-4 text-gray-500 dark:text-d-muted mr-3" />
+            <input
+              className="bg-transparent border-none focus:ring-0 text-sm w-full p-0 placeholder:text-gray-500 dark:placeholder:text-d-muted text-gray-900 dark:text-d-text focus:outline-none"
+              placeholder="Sohbet ara veya yeni sohbet başlat"
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+          </div>
+          {phoneNumbers.length > 1 && (
+            <select
+              value={phoneFilter || ''}
+              onChange={(e) => setPhoneFilter(e.target.value ? parseInt(e.target.value, 10) : null)}
+              className="bg-gray-50 dark:bg-d-search border border-gray-200 dark:border-d-border rounded-lg px-2 py-2 text-xs text-gray-700 dark:text-d-muted focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+              title="Hat filtresi"
+            >
+              <option value="">Tüm Hatlar</option>
+              {phoneNumbers.map(pn => (
+                <option key={pn.id} value={pn.id}>{pn.name}</option>
+              ))}
+            </select>
+          )}
         </div>
         {viewMode === 'chats' && (
           <div className="flex flex-wrap gap-2 mt-3 px-1">
@@ -165,13 +198,14 @@ const ChatList = ({
         ) : (
           filteredPeople.map((chat) => (
             <ChatItem
-              key={chat.session_id || chat.id}
+              key={`${chat.session_id}_${chat.phone_number_id}`}
               chat={chat}
-              isSelected={selectedSession?.session_id === chat.session_id}
+              isSelected={selectedSession?.session_id === chat.session_id && selectedSession?.phone_number_id === chat.phone_number_id}
               onSelect={onSelectPerson}
               onContextMenu={onContextMenu}
               renderLastMessage={renderLastMessage}
               formatTime={formatMessageTime}
+              phoneNumbers={phoneNumbers}
             />
           ))
         )}

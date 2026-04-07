@@ -39,6 +39,8 @@ const UserDashboard = () => {
 
   // Core States
   const [people, setPeople] = useState([]);
+  const [phoneNumbers, setPhoneNumbers] = useState([]);
+  const [phoneFilter, setPhoneFilter] = useState(null); // null = tümü
   const [selectedSession, setSelectedSession] = useState(null);
   const [messages, setMessages] = useState([]);
   const [messageText, setMessageText] = useState('');
@@ -226,13 +228,13 @@ const UserDashboard = () => {
     }
   };
 
-  const loadMessages = async (sessionId) => {
+  const loadMessages = async (sessionId, phoneNumberId) => {
     if (!sessionId) return;
     // Aktif session'ı kaydet (stale response kontrolü için)
     activeSessionRef.current = sessionId;
     setLoading(true);
     try {
-      const response = await api.get(`/messages/chat/${sessionId}?limit=30`);
+      const response = await api.get(`/messages/chat/${sessionId}?limit=30&phone_number_id=${phoneNumberId}`);
       // Bu cevap hâlâ aktif session'a mı ait? Değilse atla
       if (activeSessionRef.current !== sessionId) return;
       const data = response.data.data || [];
@@ -261,7 +263,7 @@ const UserDashboard = () => {
       const prevScrollHeight = container?.scrollHeight || 0;
       
       const response = await api.get(
-        `/messages/chat/${selectedSession.session_id}?limit=30&before=${oldestId}`
+        `/messages/chat/${selectedSession.session_id}?limit=30&before=${oldestId}&phone_number_id=${selectedSession.phone_number_id}`
       );
       const olderMessages = response.data.data || [];
       if (olderMessages.length > 0) {
@@ -310,7 +312,17 @@ const UserDashboard = () => {
     loadOlderMessages();
   };
 
-  useEffect(() => { loadPeople(); }, []);
+  // Telefon hatlarını yükle
+  const loadPhoneNumbers = async () => {
+    try {
+      const response = await api.get('/messages/phone-numbers');
+      setPhoneNumbers(response.data.data || []);
+    } catch (error) {
+      console.error('Phone numbers load error:', error);
+    }
+  };
+
+  useEffect(() => { loadPeople(); loadPhoneNumbers(); }, []);
   useEffect(() => {
     if (selectedSession) {
       // Session değişince state'leri sıfırla
@@ -319,7 +331,7 @@ const UserDashboard = () => {
       oldestMessageIdRef.current = null;
       prevMessageCountRef.current = 0;
       pendingScrollToIdRef.current = null;
-      loadMessages(selectedSession.session_id);
+      loadMessages(selectedSession.session_id, selectedSession.phone_number_id);
     }
   }, [selectedSession]);
   useEffect(() => { setActiveTab('all'); }, [viewMode]);
@@ -351,26 +363,26 @@ const UserDashboard = () => {
   // Socket.IO
   useEffect(() => {
     if (!socket) return;
+    // Kişi eşleştirme helper: session_id + phone_number_id
+    const matchPerson = (p, msg) => p.session_id === msg.session_id && p.phone_number_id === msg.phone_number_id;
+    const isSelectedSession = (msg) => selectedSession && selectedSession.session_id === msg.session_id && selectedSession.phone_number_id === msg.phone_number_id;
+
     socket.on('new_message', (message) => {
-      // Ses ve masaüstü bildirimi artık AppShell'de global olarak yapılıyor.
-      // Burada sadece sohbet içi işlemler kalıyor.
-      if (selectedSession && message.session_id === selectedSession.session_id) {
+      if (isSelectedSession(message)) {
         setMessages(prev => {
           if (prev.some(m => m.id === message.id)) return prev;
           return [...prev, message];
         });
-        // Sohbet açıkken gelen mesajları hemen "okundu" olarak işaretle
-        api.post(`/messages/mark-read/${message.session_id}`).catch(err => {
+        api.post(`/messages/mark-read/${message.session_id}`, { phone_number_id: message.phone_number_id }).catch(err => {
           console.error('Mark read error:', err);
         });
       }
-      // Tüm listeyi yeniden çekmek yerine sadece ilgili kişiyi güncelle
-      const existsInList = people.find(p => p.session_id === message.session_id);
+      const existsInList = people.find(p => matchPerson(p, message));
       if (!existsInList) {
-        // Kişi listede yoksa, onu oluştur ve ekle
         const newPerson = {
           session_id: message.session_id,
-          name: message.session_id, // Varsayılan ad
+          phone_number_id: message.phone_number_id,
+          name: message.session_id,
           last_message_at: message.zaman || new Date().toISOString(),
           last_message_data: {
             mesaj: message.mesaj,
@@ -378,40 +390,34 @@ const UserDashboard = () => {
             mesaj_turu: message.mesaj_turu,
             mesaj_durumu: message.mesaj_durumu
           },
-          unread_count: (selectedSession?.session_id === message.session_id) ? 0 : 1,
+          unread_count: isSelectedSession(message) ? 0 : 1,
           is_archived: false,
           is_pinned: false,
           is_muted: false,
           is_blocked: false,
           is_favorite: false,
-          isNew: true // Animasyon için
+          isNew: true
         };
         setPeople(prev => [newPerson, ...prev]);
-        // 500ms sonra isNew flag'ini kaldır
         setTimeout(() => {
-          setPeople(prev => prev.map(p => 
-            p.session_id === message.session_id ? { ...p, isNew: false } : p
+          setPeople(prev => prev.map(p =>
+            matchPerson(p, message) ? { ...p, isNew: false } : p
           ));
         }, 500);
         return;
       }
-      // 24h kuralı: last_message_at sadece MÜŞTERİNİN gelen mesajında güncellenir
       const isIncoming = message.direction === 'in';
-      if (isIncoming) {
-        // Seçili sohbet ise selectedSession'ı da güncelle (anlık 24h kontrolü için)
-        if (selectedSession?.session_id === message.session_id) {
-          setSelectedSession(prev => ({
-            ...prev,
-            last_message_at: message.zaman || new Date().toISOString()
-          }));
-        }
+      if (isIncoming && isSelectedSession(message)) {
+        setSelectedSession(prev => ({
+          ...prev,
+          last_message_at: message.zaman || new Date().toISOString()
+        }));
       }
       setPeople(prev => {
         const updated = prev.map(p => {
-          if (p.session_id === message.session_id) {
+          if (matchPerson(p, message)) {
             return {
               ...p,
-              // last_message_at SADECE gelen mesajda güncellenir
               ...(isIncoming ? { last_message_at: message.zaman || new Date().toISOString() } : {}),
               last_message_data: {
                 mesaj: message.mesaj,
@@ -419,15 +425,14 @@ const UserDashboard = () => {
                 mesaj_turu: message.mesaj_turu,
                 mesaj_durumu: message.mesaj_durumu
               },
-              unread_count: (selectedSession?.session_id === message.session_id)
+              unread_count: isSelectedSession(message)
                 ? 0
                 : (parseInt(p.unread_count) || 0) + 1
             };
           }
           return p;
         });
-        // Kişiyi listenin başına taşı (en son mesaj alan üstte)
-        const idx = updated.findIndex(p => p.session_id === message.session_id);
+        const idx = updated.findIndex(p => matchPerson(p, message));
         if (idx > 0) {
           const [person] = updated.splice(idx, 1);
           updated.unshift(person);
@@ -436,20 +441,18 @@ const UserDashboard = () => {
       });
     });
     socket.on('message_sent', (message) => {
-      if (selectedSession && message.session_id === selectedSession.session_id) {
+      if (isSelectedSession(message)) {
         setMessages(prev => {
           const exists = prev.find(m => m.id === message.id);
           if (exists) return prev.map(m => m.id === message.id ? message : m);
           return [...prev, message];
         });
       }
-      // Gönderilen mesaj için kişiyi en üste taşı — last_message_at GÜNCELLENMİYOR
       setPeople(prev => {
         const updated = prev.map(p => {
-          if (p.session_id === message.session_id) {
+          if (matchPerson(p, message)) {
             return {
               ...p,
-              // last_message_at KASITLI olarak güncellenmez (sadece müşteri mesajında güncellenir)
               last_message_data: {
                 mesaj: message.mesaj,
                 direction: message.direction,
@@ -460,8 +463,7 @@ const UserDashboard = () => {
           }
           return p;
         });
-        // Kişiyi listenin başına taşı
-        const idx = updated.findIndex(p => p.session_id === message.session_id);
+        const idx = updated.findIndex(p => matchPerson(p, message));
         if (idx > 0) {
           const [person] = updated.splice(idx, 1);
           updated.unshift(person);
@@ -472,18 +474,16 @@ const UserDashboard = () => {
 
     // Mesaj durumu güncellemesi (WhatsApp'tan gelen status)
     socket.on('message_status_updated', (data) => {
-      const { message_id, session_id, mesaj_durumu } = data;
-      
-      // Mevcut mesajlarda durumu güncelle
-      if (selectedSession && session_id === selectedSession.session_id) {
-        setMessages(prev => prev.map(msg => 
+      const { message_id, session_id, phone_number_id: pnId, mesaj_durumu } = data;
+
+      if (isSelectedSession({ session_id, phone_number_id: pnId })) {
+        setMessages(prev => prev.map(msg =>
           msg.id === message_id ? { ...msg, mesaj_durumu } : msg
         ));
       }
-      
-      // Kişi listesindeki son mesajın durumunu güncelle
+
       setPeople(prev => prev.map(p => {
-        if (p.session_id === session_id && p.last_message_data?.direction === 'out') {
+        if (p.session_id === session_id && p.phone_number_id === pnId && p.last_message_data?.direction === 'out') {
           return {
             ...p,
             last_message_data: {
@@ -498,8 +498,8 @@ const UserDashboard = () => {
 
     // Reaction güncellemesi (müşteriden gelen emoji)
     socket.on('reaction_update', (data) => {
-      const { message_id, session_id, reactions } = data;
-      if (selectedSession && session_id === selectedSession.session_id) {
+      const { message_id, session_id, phone_number_id: pnId, reactions } = data;
+      if (isSelectedSession({ session_id, phone_number_id: pnId })) {
         setMessages(prev => prev.map(msg =>
           msg.id === message_id ? { ...msg, reactions } : msg
         ));
@@ -524,6 +524,7 @@ const UserDashboard = () => {
         const formData = new FormData();
         formData.append('file', selectedFile);
         formData.append('session_id', selectedSession.session_id);
+        formData.append('phone_number_id', selectedSession.phone_number_id);
         formData.append('mesaj', messageText || '');
         await api.post('/messages/upload', formData, {
           headers: { 'Content-Type': 'multipart/form-data' }
@@ -534,6 +535,7 @@ const UserDashboard = () => {
       } else {
         await api.post('/messages/send', {
           session_id: selectedSession.session_id,
+          phone_number_id: selectedSession.phone_number_id,
           mesaj_formatı: 'text',
           mesaj_içeriği: messageText,
           ...(repliedToWhatsappId ? { replied_to_whatsapp_id: repliedToWhatsappId } : {}),
@@ -584,14 +586,14 @@ const UserDashboard = () => {
   const handleSelectPerson = (person) => {
     setSelectedSession(person);
     setPeople(prev => prev.map(p =>
-      p.session_id === person.session_id ? { ...p, unread_count: 0 } : p
+      (p.session_id === person.session_id && p.phone_number_id === person.phone_number_id) ? { ...p, unread_count: 0 } : p
     ));
     setShowPersonInfo(false);
     setEditMode(false);
     setReplyingTo(null);
     // Okunmamış mesajları "okundu" işaretle → badge güncellenir
     if (person.unread_count > 0) {
-      api.post(`/messages/mark-read/${person.session_id}`).catch(() => {});
+      api.post(`/messages/mark-read/${person.session_id}`, { phone_number_id: person.phone_number_id }).catch(() => {});
     }
     // Mobilede chat ekranına geç
     if (window.innerWidth < 768) {
@@ -604,14 +606,12 @@ const UserDashboard = () => {
   };
 
   const handleNewChatSuccess = (person) => {
-    // Kişi zaten listede var mı kontrol et
-    const exists = people.find(p => p.session_id === person.session_id);
+    const exists = people.find(p => p.session_id === person.session_id && p.phone_number_id === person.phone_number_id);
     if (!exists) {
-      // Listenin başına ekle
       setPeople(prev => [{ ...person, isNew: true }, ...prev]);
       setTimeout(() => {
         setPeople(prev => prev.map(p =>
-          p.session_id === person.session_id ? { ...p, isNew: false } : p
+          (p.session_id === person.session_id && p.phone_number_id === person.phone_number_id) ? { ...p, isNew: false } : p
         ));
       }, 500);
     }
@@ -628,10 +628,11 @@ const UserDashboard = () => {
   const toggleFavorite = async (person) => {
     try {
       await api.post(`/messages/favorite/${person.session_id}`, {
-        is_favorite: !person.is_favorite
+        is_favorite: !person.is_favorite,
+        phone_number_id: person.phone_number_id
       });
       setPeople(prev => prev.map(p =>
-        p.session_id === person.session_id ? { ...p, is_favorite: !p.is_favorite } : p
+        (p.session_id === person.session_id && p.phone_number_id === person.phone_number_id) ? { ...p, is_favorite: !p.is_favorite } : p
       ));
     } catch (error) {
       console.error('Toggle favorite error:', error);
@@ -654,10 +655,11 @@ const UserDashboard = () => {
     if (!contextMenuPerson) return;
     try {
       const response = await api.post(`/messages/archive/${contextMenuPerson.session_id}`, {
-        is_archived: !contextMenuPerson.is_archived
+        is_archived: !contextMenuPerson.is_archived,
+        phone_number_id: contextMenuPerson.phone_number_id
       });
       setPeople(prev => prev.map(p =>
-        p.session_id === contextMenuPerson.session_id
+        (p.session_id === contextMenuPerson.session_id && p.phone_number_id === contextMenuPerson.phone_number_id)
           ? { ...p, is_archived: response.data.is_archived }
           : p
       ));
@@ -675,10 +677,11 @@ const UserDashboard = () => {
     if (!contextMenuPerson) return;
     try {
       const response = await api.post(`/messages/mute/${contextMenuPerson.session_id}`, {
-        is_muted: !contextMenuPerson.is_muted
+        is_muted: !contextMenuPerson.is_muted,
+        phone_number_id: contextMenuPerson.phone_number_id
       });
       setPeople(prev => prev.map(p =>
-        p.session_id === contextMenuPerson.session_id
+        (p.session_id === contextMenuPerson.session_id && p.phone_number_id === contextMenuPerson.phone_number_id)
           ? { ...p, is_muted: response.data.is_muted }
           : p
       ));
@@ -693,10 +696,11 @@ const UserDashboard = () => {
     if (!contextMenuPerson) return;
     try {
       const response = await api.post(`/messages/pin/${contextMenuPerson.session_id}`, {
-        is_pinned: !contextMenuPerson.is_pinned
+        is_pinned: !contextMenuPerson.is_pinned,
+        phone_number_id: contextMenuPerson.phone_number_id
       });
       setPeople(prev => prev.map(p =>
-        p.session_id === contextMenuPerson.session_id
+        (p.session_id === contextMenuPerson.session_id && p.phone_number_id === contextMenuPerson.phone_number_id)
           ? { ...p, is_pinned: response.data.is_pinned }
           : p
       ));
@@ -710,9 +714,9 @@ const UserDashboard = () => {
   const handleMarkUnread = async () => {
     if (!contextMenuPerson) return;
     try {
-      await api.post(`/messages/mark-unread/${contextMenuPerson.session_id}`);
+      await api.post(`/messages/mark-unread/${contextMenuPerson.session_id}`, { phone_number_id: contextMenuPerson.phone_number_id });
       setPeople(prev => prev.map(p =>
-        p.session_id === contextMenuPerson.session_id
+        (p.session_id === contextMenuPerson.session_id && p.phone_number_id === contextMenuPerson.phone_number_id)
           ? { ...p, unread_count: (p.unread_count || 0) + 1 }
           : p
       ));
@@ -732,9 +736,9 @@ const UserDashboard = () => {
     if (!contextMenuPerson) return;
     if (contextMenuPerson.is_blocked) {
       try {
-        await api.post(`/messages/block/${contextMenuPerson.session_id}`, { is_blocked: false });
+        await api.post(`/messages/block/${contextMenuPerson.session_id}`, { is_blocked: false, phone_number_id: contextMenuPerson.phone_number_id });
         setPeople(prev => prev.map(p =>
-          p.session_id === contextMenuPerson.session_id ? { ...p, is_blocked: false } : p
+          (p.session_id === contextMenuPerson.session_id && p.phone_number_id === contextMenuPerson.phone_number_id) ? { ...p, is_blocked: false } : p
         ));
         if (selectedSession?.session_id === contextMenuPerson.session_id) {
           setSelectedSession(prev => ({ ...prev, is_blocked: false }));
@@ -761,11 +765,12 @@ const UserDashboard = () => {
   const handleHeaderMuteToggle = async () => {
     try {
       await api.post(`/messages/mute/${selectedSession.session_id}`, {
-        is_muted: !selectedSession.is_muted
+        is_muted: !selectedSession.is_muted,
+        phone_number_id: selectedSession.phone_number_id
       });
       setSelectedSession(prev => ({ ...prev, is_muted: !prev.is_muted }));
       setPeople(prev => prev.map(p =>
-        p.session_id === selectedSession.session_id ? { ...p, is_muted: !p.is_muted } : p
+        p.session_id === selectedSession.session_id && p.phone_number_id === selectedSession.phone_number_id ? { ...p, is_muted: !p.is_muted } : p
       ));
       showToast(selectedSession.is_muted ? 'Bildirimler açıldı' : 'Sessiz alındı', 'success');
     } catch (error) {
@@ -775,10 +780,10 @@ const UserDashboard = () => {
 
   const handleHeaderFavoriteToggle = async () => {
     try {
-      await api.post(`/messages/favorite/${selectedSession.session_id}`);
+      await api.post(`/messages/favorite/${selectedSession.session_id}`, { phone_number_id: selectedSession.phone_number_id });
       setSelectedSession(prev => ({ ...prev, is_favorite: !prev.is_favorite }));
       setPeople(prev => prev.map(p =>
-        p.session_id === selectedSession.session_id ? { ...p, is_favorite: !p.is_favorite } : p
+        p.session_id === selectedSession.session_id && p.phone_number_id === selectedSession.phone_number_id ? { ...p, is_favorite: !p.is_favorite } : p
       ));
       showToast(selectedSession.is_favorite ? 'Favorilerden çıkarıldı' : 'Favorilere eklendi', 'success');
     } catch (error) {
@@ -789,11 +794,12 @@ const UserDashboard = () => {
   const handleHeaderArchiveToggle = async () => {
     try {
       await api.post(`/messages/archive/${selectedSession.session_id}`, {
-        is_archived: !selectedSession.is_archived
+        is_archived: !selectedSession.is_archived,
+        phone_number_id: selectedSession.phone_number_id
       });
       setSelectedSession(prev => ({ ...prev, is_archived: !prev.is_archived }));
       setPeople(prev => prev.map(p =>
-        p.session_id === selectedSession.session_id ? { ...p, is_archived: !p.is_archived } : p
+        p.session_id === selectedSession.session_id && p.phone_number_id === selectedSession.phone_number_id ? { ...p, is_archived: !p.is_archived } : p
       ));
       showToast(selectedSession.is_archived ? 'Arşivden çıkarıldı' : 'Arşivlendi', 'success');
     } catch (error) {
@@ -829,11 +835,12 @@ const UserDashboard = () => {
   const handlePersonInfoFavoriteToggle = async () => {
     try {
       await api.post(`/messages/favorite/${selectedSession.session_id}`, {
-        is_favorite: !selectedSession.is_favorite
+        is_favorite: !selectedSession.is_favorite,
+        phone_number_id: selectedSession.phone_number_id
       });
       setSelectedSession(prev => ({ ...prev, is_favorite: !prev.is_favorite }));
       setPeople(prev => prev.map(p =>
-        p.session_id === selectedSession.session_id ? { ...p, is_favorite: !p.is_favorite } : p
+        p.session_id === selectedSession.session_id && p.phone_number_id === selectedSession.phone_number_id ? { ...p, is_favorite: !p.is_favorite } : p
       ));
       showToast(selectedSession.is_favorite ? 'Favorilerden çıkarıldı' : 'Favorilere eklendi', 'success');
     } catch (error) {
@@ -925,6 +932,9 @@ const UserDashboard = () => {
   // Filtered & sorted people
   const filteredPeople = people
     .filter(p => {
+      // Hat filtresi
+      if (phoneFilter && p.phone_number_id !== phoneFilter) return false;
+
       if (searchQuery) {
         if (!p.name?.toLowerCase().includes(searchQuery.toLowerCase())
           && !p.session_id?.toLowerCase().includes(searchQuery.toLowerCase())) {
@@ -960,9 +970,9 @@ const UserDashboard = () => {
   const confirmBlockPerson = async () => {
     if (!personToBlock) return;
     try {
-      await api.post(`/messages/block/${personToBlock.session_id}`, { is_blocked: true });
+      await api.post(`/messages/block/${personToBlock.session_id}`, { is_blocked: true, phone_number_id: personToBlock.phone_number_id });
       setPeople(prev => prev.map(p =>
-        p.session_id === personToBlock.session_id ? { ...p, is_blocked: true } : p
+        (p.session_id === personToBlock.session_id && p.phone_number_id === personToBlock.phone_number_id) ? { ...p, is_blocked: true } : p
       ));
       if (selectedSession?.session_id === personToBlock.session_id) {
         setSelectedSession(prev => ({ ...prev, is_blocked: true }));
@@ -977,10 +987,10 @@ const UserDashboard = () => {
 
   const confirmUnblockPerson = async () => {
     try {
-      await api.post(`/messages/block/${personToUnblock.session_id}`, { is_blocked: false });
-      setSelectedSession(prev => prev?.session_id === personToUnblock.session_id ? { ...prev, is_blocked: false } : prev);
+      await api.post(`/messages/block/${personToUnblock.session_id}`, { is_blocked: false, phone_number_id: personToUnblock.phone_number_id });
+      setSelectedSession(prev => (prev?.session_id === personToUnblock.session_id && prev?.phone_number_id === personToUnblock.phone_number_id) ? { ...prev, is_blocked: false } : prev);
       setPeople(prev => prev.map(p =>
-        p.session_id === personToUnblock.session_id ? { ...p, is_blocked: false } : p
+        (p.session_id === personToUnblock.session_id && p.phone_number_id === personToUnblock.phone_number_id) ? { ...p, is_blocked: false } : p
       ));
       showToast('Engel kaldırıldı', 'success');
       setShowUnblockDialog(false);
@@ -992,10 +1002,10 @@ const UserDashboard = () => {
 
   const handleUnblockFromSettings = async (person) => {
     try {
-      await api.post(`/messages/block/${person.session_id}`, { is_blocked: false });
-      setSelectedSession(prev => prev?.session_id === person.session_id ? { ...prev, is_blocked: false } : prev);
+      await api.post(`/messages/block/${person.session_id}`, { is_blocked: false, phone_number_id: person.phone_number_id });
+      setSelectedSession(prev => (prev?.session_id === person.session_id && prev?.phone_number_id === person.phone_number_id) ? { ...prev, is_blocked: false } : prev);
       setPeople(prev => prev.map(p =>
-        p.session_id === person.session_id ? { ...p, is_blocked: false } : p
+        (p.session_id === person.session_id && p.phone_number_id === person.phone_number_id) ? { ...p, is_blocked: false } : p
       ));
       showToast(`${person.name || person.session_id} engeli kaldırıldı`, 'success');
     } catch (error) {
@@ -1005,8 +1015,8 @@ const UserDashboard = () => {
 
   const confirmDeleteChat = async () => {
     try {
-      await api.delete(`/messages/chat/${chatToDelete.session_id}`);
-      setPeople(prev => prev.filter(p => p.session_id !== chatToDelete.session_id));
+      await api.delete(`/messages/chat/${chatToDelete.session_id}?phone_number_id=${chatToDelete.phone_number_id}`);
+      setPeople(prev => prev.filter(p => !(p.session_id === chatToDelete.session_id && p.phone_number_id === chatToDelete.phone_number_id)));
       if (selectedSession?.session_id === chatToDelete.session_id) {
         setSelectedSession(null);
       }
@@ -1020,7 +1030,7 @@ const UserDashboard = () => {
 
   const confirmClearChat = async () => {
     try {
-      await api.delete(`/messages/clear/${chatToClear.session_id}`);
+      await api.delete(`/messages/clear/${chatToClear.session_id}?phone_number_id=${chatToClear.phone_number_id}`);
       setMessages([]);
       setPeople(prev => prev.map(p =>
         p.session_id === chatToClear.session_id
@@ -1148,6 +1158,9 @@ const UserDashboard = () => {
               renderLastMessage={renderLastMessage}
               loadingPeople={loadingPeople}
               onNewChat={() => setShowNewChatModal(true)}
+              phoneNumbers={phoneNumbers}
+              phoneFilter={phoneFilter}
+              setPhoneFilter={setPhoneFilter}
             />
 
               {/* Resize Handle */}
@@ -1195,6 +1208,7 @@ const UserDashboard = () => {
                   <ChatHeader
                     selectedSession={selectedSession}
                     connected={connected}
+                    phoneNumbers={phoneNumbers}
                     onMuteToggle={handleHeaderMuteToggle}
                     onFavoriteToggle={handleHeaderFavoriteToggle}
                     onArchiveToggle={handleHeaderArchiveToggle}
@@ -1245,7 +1259,7 @@ const UserDashboard = () => {
                     setShowUnblockDialog={setShowUnblockDialog}
                     setChatToDelete={setChatToDelete}
                     setShowDeleteDialog={setShowDeleteDialog}
-                    onOpenTemplates={user?.connectionType === 'whatsapp_business' ? () => setShowTemplateModal(true) : undefined}
+                    onOpenTemplates={(selectedSession?.connection_type || user?.connectionType) === 'whatsapp_business' ? () => setShowTemplateModal(true) : undefined}
                     replyingTo={replyingTo}
                     onCancelReply={() => setReplyingTo(null)}
                   />
@@ -1418,6 +1432,7 @@ const UserDashboard = () => {
         show={showNewChatModal}
         onClose={() => setShowNewChatModal(false)}
         onSuccess={handleNewChatSuccess}
+        phoneNumbers={phoneNumbers}
       />
 
       {/* Template Modal */}
@@ -1426,9 +1441,11 @@ const UserDashboard = () => {
         onClose={() => setShowTemplateModal(false)}
         sessionId={selectedSession?.session_id}
         sessionName={selectedSession?.name || selectedSession?.session_id}
+        phoneNumberId={selectedSession?.phone_number_id}
         onSend={async ({ template_name, template_language, template_variables, rendered_text }) => {
           await api.post('/messages/send-template', {
             session_id: selectedSession.session_id,
+            phone_number_id: selectedSession?.phone_number_id,
             template_name,
             template_language,
             template_variables,

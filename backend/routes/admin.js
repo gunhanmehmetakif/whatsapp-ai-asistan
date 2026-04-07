@@ -9,6 +9,7 @@ const { sendNewUserEmail, sendPasswordResetEmail } = require('../services/emailS
 const { generateEncryptedDEK } = require('../utils/encryption');
 const { logFromRequest, ACTIONS } = require('../utils/auditLogger');
 const { deleteObject } = require('../services/storageService');
+const { validateWebhookUrlStrict } = require('../utils/webhookValidator');
 
 // Tüm kullanıcıları listele (sadece admin)
 router.get('/users', verifyToken, isAdmin, async (req, res) => {
@@ -30,9 +31,20 @@ router.get('/users', verifyToken, isAdmin, async (req, res) => {
       modulesMap[row.user_id].push(row.module_id);
     }
 
+    // Her kullanıcıya phone_numbers bilgisini ekle
+    const phoneNumbersResult = await pool.query(
+      'SELECT id, user_id, name, phone, connection_type, api_key_prefix, is_active, created_at FROM phone_numbers ORDER BY user_id, created_at'
+    );
+    const phoneNumbersMap = {};
+    for (const row of phoneNumbersResult.rows) {
+      if (!phoneNumbersMap[row.user_id]) phoneNumbersMap[row.user_id] = [];
+      phoneNumbersMap[row.user_id].push(row);
+    }
+
     const users = result.rows.map(user => ({
       ...user,
-      modules: user.role === 'admin' ? [] : (modulesMap[user.id] || [])
+      modules: user.role === 'admin' ? [] : (modulesMap[user.id] || []),
+      phone_numbers: user.role === 'admin' ? [] : (phoneNumbersMap[user.id] || [])
     }));
 
     res.json(users);
@@ -45,7 +57,12 @@ router.get('/users', verifyToken, isAdmin, async (req, res) => {
 // Yeni kullanıcı oluştur (sadece admin)
 router.post('/users', verifyToken, isAdmin, [
   body('fullName').trim().notEmpty().withMessage('Ad Soyad gerekli'),
-  body('email').isEmail().withMessage('Geçerli bir email adresi girin'),  body('webhook').notEmpty().withMessage('Webhook URL gerekli').isURL().withMessage('Geçerli bir URL girin'),  body('role').isIn(['admin', 'user']).withMessage('Geçersiz rol')
+  body('email').isEmail().withMessage('Geçerli bir email adresi girin'),
+  body('webhook').optional().isURL().withMessage('Geçerli bir URL girin'),
+  body('role').isIn(['admin', 'user']).withMessage('Geçersiz rol'),
+  body('phoneWebhook').optional().isURL().withMessage('Geçerli bir URL girin'),
+  body('phoneName').optional().trim().isLength({ max: 100 }).withMessage('Hat adı en fazla 100 karakter olabilir'),
+  body('phoneConnectionType').optional().isIn(['whatsapp_business', 'evolution_qr']).withMessage('Geçersiz bağlantı tipi')
 ], async (req, res) => {
   try {
     const errors = validationResult(req);
@@ -53,7 +70,7 @@ router.post('/users', verifyToken, isAdmin, [
       return res.status(400).json({ errors: errors.array() });
     }
 
-    const { fullName, email, tel, webhook, role, connection_type, modules } = req.body;
+    const { fullName, email, tel, webhook, role, connection_type, modules, phoneName, phoneWebhook, phoneConnectionType } = req.body;
 
     // Email kontrolü
     const emailCheck = await pool.query(
@@ -99,13 +116,32 @@ router.post('/users', verifyToken, isAdmin, [
       }
     }
 
+    // Phone number kaydı oluştur (yeni format veya eski format)
+    let phoneApiKeyResult = null;
+    const phoneWh = phoneWebhook || webhook;
+    const phoneConnType = phoneConnectionType || connType;
+    const phoneNm = phoneName || 'Ana Hat';
+    if (phoneWh && role !== 'admin') {
+      // SSRF koruması: webhook URL'sini doğrula
+      const urlCheck = await validateWebhookUrlStrict(phoneWh);
+      if (!urlCheck.safe) {
+        return res.status(400).json({ error: 'Webhook URL güvenli değil: ' + urlCheck.reason });
+      }
+      const { apiKey: phoneApiKey, apiKeyHash: phoneApiKeyHash, apiKeyPrefix: phoneApiKeyPrefix } = generateApiKey();
+      await pool.query(
+        `INSERT INTO phone_numbers (user_id, name, webhook, connection_type, api_key_hash, api_key_prefix)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [newUserId, phoneNm, phoneWh, phoneConnType, phoneApiKeyHash, phoneApiKeyPrefix]
+      );
+      phoneApiKeyResult = { apiKey: phoneApiKey, apiKeyPrefix: phoneApiKeyPrefix };
+    }
+
     // Mail gönder (hata olsa bile kullanıcı oluşturulmuş olur)
     try {
       await sendNewUserEmail(email, fullName, userNumber, tempPassword);
       console.log('Yeni kullanıcı maili gönderildi (userId:', result.rows[0].id, ')');
     } catch (emailError) {
       console.error('Email gönderme hatası:', emailError.message);
-      // Mail gönderilemese bile devam et
     }
 
     res.status(201).json({
@@ -115,7 +151,8 @@ router.post('/users', verifyToken, isAdmin, [
         userNumber: userNumber,
         temporaryPassword: tempPassword,
         apiKey: apiKey,
-        apiKeyPrefix: apiKeyPrefix
+        apiKeyPrefix: apiKeyPrefix,
+        ...(phoneApiKeyResult && { phoneApiKey: phoneApiKeyResult.apiKey, phoneApiKeyPrefix: phoneApiKeyResult.apiKeyPrefix })
       },
       warning: 'Bu şifreyi ve API key\'i güvenli bir şekilde kullanıcıya iletin. Bunlar bir daha gösterilmeyecektir.'
     });
@@ -134,7 +171,6 @@ router.put('/users/:id', verifyToken, isAdmin, [
   body('full_name').optional().trim().notEmpty().withMessage('Ad Soyad boş olamaz'),
   body('email').optional().isEmail().withMessage('Geçerli bir email adresi girin'),
   body('tel').optional(),
-  body('webhook').optional().isURL().withMessage('Geçerli bir URL girin'),
   body('role').optional().isIn(['admin', 'user']).withMessage('Geçersiz rol'),
   body('is_active').optional().isBoolean().withMessage('is_active boolean olmalı')
 ], async (req, res) => {
@@ -145,7 +181,7 @@ router.put('/users/:id', verifyToken, isAdmin, [
     }
 
     const { id } = req.params;
-    const { full_name, email, tel, webhook, role, is_active, connection_type } = req.body;
+    const { full_name, email, tel, role, is_active } = req.body;
 
     // Email değişikliği varsa kontrol et
     if (email) {
@@ -178,11 +214,6 @@ router.put('/users/:id', verifyToken, isAdmin, [
       values.push(tel || null);
       paramCount++;
     }
-    if (webhook !== undefined) {
-      updateFields.push(`webhook = $${paramCount}`);
-      values.push(webhook);
-      paramCount++;
-    }
     if (role !== undefined) {
       updateFields.push(`role = $${paramCount}`);
       values.push(role);
@@ -191,11 +222,6 @@ router.put('/users/:id', verifyToken, isAdmin, [
     if (is_active !== undefined) {
       updateFields.push(`is_active = $${paramCount}`);
       values.push(is_active);
-      paramCount++;
-    }
-    if (connection_type !== undefined) {
-      updateFields.push(`connection_type = $${paramCount}`);
-      values.push(connection_type);
       paramCount++;
     }
 
@@ -208,7 +234,7 @@ router.put('/users/:id', verifyToken, isAdmin, [
 
     const result = await pool.query(
       `UPDATE users SET ${updateFields.join(', ')} WHERE id = $${paramCount} 
-       RETURNING id, user_number, full_name, email, tel, webhook, role, is_active, connection_type`,
+       RETURNING id, user_number, full_name, email, tel, role, is_active`,
       values
     );
 
@@ -671,6 +697,229 @@ router.post('/users/:id/regenerate-api-key', verifyToken, isAdmin, async (req, r
 
   } catch (error) {
     console.error('Regenerate API key error:', error.message);
+    res.status(500).json({ error: 'API key yenilenemedi' });
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// PHONE NUMBERS CRUD — Kullanıcı başına çoklu telefon numarası yönetimi
+// ═══════════════════════════════════════════════════════════════════════════
+
+// Kullanıcının tüm numaralarını listele
+router.get('/users/:id/phone-numbers', verifyToken, isAdmin, async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT id, name, phone, webhook, connection_type, api_key_prefix, is_active, created_at
+       FROM phone_numbers WHERE user_id = $1 ORDER BY created_at`,
+      [req.params.id]
+    );
+    res.json({ success: true, data: result.rows });
+  } catch (error) {
+    console.error('Get phone numbers error:', error.message);
+    res.status(500).json({ error: 'Numaralar getirilemedi' });
+  }
+});
+
+// Yeni numara ekle
+router.post('/users/:id/phone-numbers', verifyToken, isAdmin, [
+  body('name').trim().notEmpty().withMessage('Hat adı gerekli').isLength({ max: 100 }),
+  body('phone').optional().isString().isLength({ max: 20 }),
+  body('webhook').notEmpty().withMessage('Webhook URL gerekli').isURL().withMessage('Geçerli bir URL girin'),
+  body('connection_type').optional().isIn(['whatsapp_business', 'evolution_qr']),
+], async (req, res) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ errors: errors.array() });
+    }
+
+    const userId = req.params.id;
+    const { name, phone, webhook, connection_type } = req.body;
+    const connType = connection_type || 'whatsapp_business';
+
+    // Kullanıcının var olup olmadığını kontrol et
+    const userCheck = await pool.query('SELECT id, role FROM users WHERE id = $1', [userId]);
+    if (userCheck.rows.length === 0) {
+      return res.status(404).json({ error: 'Kullanıcı bulunamadı' });
+    }
+    if (userCheck.rows[0].role === 'admin') {
+      return res.status(400).json({ error: 'Admin kullanıcıya numara eklenemez' });
+    }
+
+    // SSRF koruması
+    const urlCheck = await validateWebhookUrlStrict(webhook);
+    if (!urlCheck.safe) {
+      return res.status(400).json({ error: 'Webhook URL güvenli değil: ' + urlCheck.reason });
+    }
+
+    // API key üret
+    const { apiKey, apiKeyHash, apiKeyPrefix } = generateApiKey();
+
+    const result = await pool.query(
+      `INSERT INTO phone_numbers (user_id, name, phone, webhook, connection_type, api_key_hash, api_key_prefix)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING id, name, phone, webhook, connection_type, api_key_prefix, is_active, created_at`,
+      [userId, name, phone || null, webhook, connType, apiKeyHash, apiKeyPrefix]
+    );
+
+    res.status(201).json({
+      success: true,
+      message: 'Numara eklendi',
+      phoneNumber: result.rows[0],
+      apiKey: apiKey,
+      apiKeyPrefix: apiKeyPrefix,
+      warning: 'Bu API key\'i güvenli bir şekilde saklayın. Bir daha gösterilmeyecektir.'
+    });
+
+    await logFromRequest(req, ACTIONS.USER_UPDATED, 'phone_number', String(result.rows[0].id), {
+      action: 'phone_number_added', user_id: userId, name
+    });
+
+  } catch (error) {
+    console.error('Add phone number error:', error.message);
+    res.status(500).json({ error: 'Numara eklenemedi' });
+  }
+});
+
+// Numara güncelle
+router.put('/phone-numbers/:phoneId', verifyToken, isAdmin, [
+  body('name').optional().trim().notEmpty().isLength({ max: 100 }),
+  body('phone').optional().isString().isLength({ max: 20 }),
+  body('webhook').optional().isURL().withMessage('Geçerli bir URL girin'),
+  body('connection_type').optional().isIn(['whatsapp_business', 'evolution_qr']),
+], async (req, res) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ errors: errors.array() });
+    }
+
+    const { phoneId } = req.params;
+    const { name, phone, webhook, connection_type } = req.body;
+
+    // Numara var mı kontrol et
+    const phoneCheck = await pool.query('SELECT id, user_id FROM phone_numbers WHERE id = $1', [phoneId]);
+    if (phoneCheck.rows.length === 0) {
+      return res.status(404).json({ error: 'Numara bulunamadı' });
+    }
+
+    // Webhook URL değişiyorsa SSRF kontrolü
+    if (webhook) {
+      const urlCheck = await validateWebhookUrlStrict(webhook);
+      if (!urlCheck.safe) {
+        return res.status(400).json({ error: 'Webhook URL güvenli değil: ' + urlCheck.reason });
+      }
+    }
+
+    const updateFields = [];
+    const values = [];
+    let paramCount = 1;
+
+    if (name !== undefined) { updateFields.push(`name = $${paramCount}`); values.push(name); paramCount++; }
+    if (phone !== undefined) { updateFields.push(`phone = $${paramCount}`); values.push(phone || null); paramCount++; }
+    if (webhook !== undefined) { updateFields.push(`webhook = $${paramCount}`); values.push(webhook); paramCount++; }
+    if (connection_type !== undefined) { updateFields.push(`connection_type = $${paramCount}`); values.push(connection_type); paramCount++; }
+
+    if (updateFields.length === 0) {
+      return res.status(400).json({ error: 'Güncellenecek alan bulunamadı' });
+    }
+
+    updateFields.push('updated_at = CURRENT_TIMESTAMP');
+    values.push(phoneId);
+
+    const result = await pool.query(
+      `UPDATE phone_numbers SET ${updateFields.join(', ')} WHERE id = $${paramCount}
+       RETURNING id, name, phone, webhook, connection_type, api_key_prefix, is_active, created_at`,
+      values
+    );
+
+    res.json({ success: true, message: 'Numara güncellendi', phoneNumber: result.rows[0] });
+
+  } catch (error) {
+    console.error('Update phone number error:', error.message);
+    res.status(500).json({ error: 'Numara güncellenemedi' });
+  }
+});
+
+// Numara sil (soft-delete)
+router.delete('/phone-numbers/:phoneId', verifyToken, isAdmin, async (req, res) => {
+  try {
+    const { phoneId } = req.params;
+
+    // Numara var mı kontrol et
+    const phoneCheck = await pool.query(
+      'SELECT id, user_id, is_active FROM phone_numbers WHERE id = $1',
+      [phoneId]
+    );
+    if (phoneCheck.rows.length === 0) {
+      return res.status(404).json({ error: 'Numara bulunamadı' });
+    }
+
+    const userId = phoneCheck.rows[0].user_id;
+
+    // Son aktif numara mı kontrol et
+    const activeCount = await pool.query(
+      'SELECT COUNT(*) FROM phone_numbers WHERE user_id = $1 AND is_active = TRUE',
+      [userId]
+    );
+    if (parseInt(activeCount.rows[0].count) <= 1) {
+      return res.status(400).json({ error: 'Son numara silinemez. Kullanıcının en az bir aktif numarası olmalıdır.' });
+    }
+
+    // Soft delete
+    await pool.query(
+      'UPDATE phone_numbers SET is_active = false, updated_at = CURRENT_TIMESTAMP WHERE id = $1',
+      [phoneId]
+    );
+
+    res.json({ success: true, message: 'Numara devre dışı bırakıldı' });
+
+    await logFromRequest(req, ACTIONS.USER_UPDATED, 'phone_number', String(phoneId), {
+      action: 'phone_number_deactivated', user_id: userId
+    });
+
+  } catch (error) {
+    console.error('Delete phone number error:', error.message);
+    res.status(500).json({ error: 'Numara silinemedi' });
+  }
+});
+
+// API key yenile
+router.post('/phone-numbers/:phoneId/regenerate-api-key', verifyToken, isAdmin, async (req, res) => {
+  try {
+    const { phoneId } = req.params;
+
+    // Numara var mı kontrol et
+    const phoneCheck = await pool.query(
+      'SELECT id, user_id FROM phone_numbers WHERE id = $1 AND is_active = TRUE',
+      [phoneId]
+    );
+    if (phoneCheck.rows.length === 0) {
+      return res.status(404).json({ error: 'Aktif numara bulunamadı' });
+    }
+
+    // Yeni API key üret
+    const { apiKey, apiKeyHash, apiKeyPrefix } = generateApiKey();
+
+    await pool.query(
+      'UPDATE phone_numbers SET api_key_hash = $1, api_key_prefix = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $3',
+      [apiKeyHash, apiKeyPrefix, phoneId]
+    );
+
+    res.json({
+      success: true,
+      message: 'API key yenilendi',
+      apiKey: apiKey,
+      apiKeyPrefix: apiKeyPrefix,
+      warning: 'Bu API key\'i güvenli bir şekilde saklayın. Bir daha gösterilmeyecektir.'
+    });
+
+    await logFromRequest(req, ACTIONS.USER_UPDATED, 'phone_number', String(phoneId), {
+      action: 'api_key_regenerated', user_id: phoneCheck.rows[0].user_id
+    });
+
+  } catch (error) {
+    console.error('Regenerate phone API key error:', error.message);
     res.status(500).json({ error: 'API key yenilenemedi' });
   }
 });

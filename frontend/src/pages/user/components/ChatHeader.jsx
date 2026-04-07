@@ -4,6 +4,7 @@ import { Search, MoreVertical, ArrowLeft, X, ChevronUp, ChevronDown } from 'luci
 const ChatHeader = ({
   selectedSession,
   connected,
+  phoneNumbers,
   onMuteToggle,
   onFavoriteToggle,
   onArchiveToggle,
@@ -82,6 +83,9 @@ const ChatHeader = ({
           </div>
           <div>
             <h2 className="font-medium text-base text-gray-900 dark:text-d-text">{selectedSession.name || selectedSession.session_id}</h2>
+            {phoneNumbers?.length > 1 && selectedSession.phone_number_name && (
+              <p className="text-xs text-gray-500 dark:text-d-muted">via {selectedSession.phone_number_name}</p>
+            )}
             {!connected && (
               <p className="text-xs text-red-500 dark:text-red-400">Bağlantı kesildi</p>
             )}

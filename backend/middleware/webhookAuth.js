@@ -72,30 +72,66 @@ const verifyWebhookKey = async (req, res, next) => {
   // ── 3. Kullanıcı Bazlı Doğrulama ─────────────────────────────────
   try {
     const keyHash = hashApiKey(apiKey);
-    const result = await pool.query(
-      'SELECT id, connection_type FROM users WHERE api_key_hash = $1 AND is_active = TRUE',
+
+    // Önce phone_numbers tablosundan ara
+    const phoneResult = await pool.query(
+      `SELECT pn.id as phone_number_id, pn.user_id, pn.connection_type, pn.webhook, pn.name
+       FROM phone_numbers pn
+       JOIN users u ON u.id = pn.user_id
+       WHERE pn.api_key_hash = $1 AND pn.is_active = TRUE AND u.is_active = TRUE`,
       [keyHash]
     );
 
-    if (result.rows.length === 0) {
-      console.warn('⚠️ Geçersiz webhook API key:', {
-        ip: req.ip,
-        path: req.path,
-        prefix: apiKey.substring(0, 10)
-      });
-      return res.status(403).json({ 
-        error: 'Forbidden',
-        message: 'Geçersiz API key'
-      });
+    if (phoneResult.rows.length > 0) {
+      const row = phoneResult.rows[0];
+      req.webhookUser = {
+        id: row.user_id,
+        phone_number_id: row.phone_number_id,
+        connection_type: row.connection_type,
+        webhook: row.webhook,
+        phone_name: row.name
+      };
+    } else {
+      // Fallback: users tablosu (geriye uyumluluk)
+      const result = await pool.query(
+        'SELECT id, connection_type FROM users WHERE api_key_hash = $1 AND is_active = TRUE',
+        [keyHash]
+      );
+
+      if (result.rows.length === 0) {
+        console.warn('⚠️ Geçersiz webhook API key:', {
+          ip: req.ip,
+          path: req.path,
+          prefix: apiKey.substring(0, 6)
+        });
+        return res.status(403).json({
+          error: 'Forbidden',
+          message: 'Geçersiz API key'
+        });
+      }
+
+      // Fallback kullanıcının varsayılan (ilk aktif) hattını bul
+      const defaultPhone = await pool.query(
+        'SELECT id FROM phone_numbers WHERE user_id = $1 AND is_active = TRUE ORDER BY id LIMIT 1',
+        [result.rows[0].id]
+      );
+      const fallbackPhoneId = defaultPhone.rows[0]?.id || null;
+      if (!fallbackPhoneId) {
+        console.warn('⚠️ Kullanıcının aktif hattı yok (fallback):', { userId: result.rows[0].id });
+        return res.status(403).json({
+          error: 'Forbidden',
+          message: 'Kullanıcının aktif hattı bulunamadı'
+        });
+      }
+
+      req.webhookUser = {
+        id: result.rows[0].id,
+        phone_number_id: fallbackPhoneId,
+        connection_type: result.rows[0].connection_type
+      };
     }
 
-    // Kullanıcıyı request'e ekle
-    req.webhookUser = {
-      id: result.rows[0].id,
-      connection_type: result.rows[0].connection_type
-    };
-
-    console.log(`✅ Webhook doğrulandı: userId=${req.webhookUser.id}, path=${req.path}`);
+    console.log(`✅ Webhook doğrulandı: userId=${req.webhookUser.id}, phoneNumberId=${req.webhookUser.phone_number_id}, path=${req.path}`);
     next();
   } catch (error) {
     console.error('❌ Webhook auth DB hatası:', error.message);
