@@ -2244,8 +2244,7 @@ router.post('/webhook/status', verifyWebhookKey, async (req, res) => {
 
     // Format 1: n8n'den gelen optimize format (whatsapp_message_id + status)
     if (req.body.whatsapp_message_id) {
-      const { whatsapp_message_id } = req.body;
-      const status = (req.body.status || '').toLowerCase();
+      const { whatsapp_message_id, status } = req.body;
       
       console.log(`📱 Mesaj durumu güncelleniyor: User ${kullancı_id}, WhatsApp ID ${whatsapp_message_id} -> ${status}`);
 
@@ -2324,7 +2323,7 @@ router.post('/webhook/status', verifyWebhookKey, async (req, res) => {
         
         for (const status of statuses) {
           const whatsappMessageId = status.id; // WhatsApp message ID
-          const messageStatus = (status.status || '').toLowerCase(); // read, delivered, sent, failed
+          const messageStatus = status.status; // read, delivered, sent, failed
           const timestamp = status.timestamp;
 
           console.log(`📱 Mesaj durumu güncelleniyor (WhatsApp format): ${whatsappMessageId} -> ${messageStatus}`);
