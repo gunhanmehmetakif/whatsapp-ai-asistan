@@ -13,6 +13,7 @@ import { useState, useEffect, lazy, Suspense } from 'react';
 const TestLogin = lazy(() => import('./pages/TestLogin'));
 const KvkkAydinlatma = lazy(() => import('./pages/KvkkAydinlatma'));
 const AdminDashboard = lazy(() => import('./pages/admin/AdminDashboard'));
+const UserDetail = lazy(() => import('./pages/admin/UserDetail'));
 const UserDashboard = lazy(() => import('./pages/user/UserDashboard'));
 const Profile = lazy(() => import('./pages/user/Profile'));
 const Home = lazy(() => import('./pages/Home'));
@@ -132,6 +133,14 @@ function App() {
               element={
                 <ProtectedWithSocket requireAdmin={true}>
                   <AdminDashboard />
+                </ProtectedWithSocket>
+              }
+            />
+            <Route
+              path="/admin/users/:id"
+              element={
+                <ProtectedWithSocket requireAdmin={true}>
+                  <UserDetail />
                 </ProtectedWithSocket>
               }
             />
