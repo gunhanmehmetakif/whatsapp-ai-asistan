@@ -617,18 +617,38 @@ router.get('/templates', verifyToken, async (req, res) => {
       headers: { 'Content-Type': 'application/json' }
     });
 
-    // Gelen veri: { value: [...templates], Count: N }
+    // Gelen veri: [ { name, components: [...], language, status, category, id, ... }, ... ]
     const data = webhookResponse.data;
-    console.log('[TEMPLATE] Dönen template sayısı:', Array.isArray(data.value) ? data.value.length : (Array.isArray(data) ? data.length : 'bilinmiyor'));
 
-    // Webhook bazen dizi, bazen {value:[...], Count:N} formatında dönebilir
-    let templates = [];
+    // Webhook dizi veya obje döndürebilir
+    let rawTemplates = [];
     if (Array.isArray(data)) {
-      templates = data;
+      rawTemplates = data;
     } else {
-      templates = data.value || data.templates || [];
+      rawTemplates = data.value || data.templates || data.data || [];
     }
-    console.log('[TEMPLATE] Dönen template sayısı:', templates.length);
+    console.log('[TEMPLATE] Dönen ham template sayısı:', rawTemplates.length);
+
+    // components dizisinden header_text, body_text, footer_text, body_example çıkar
+    const templates = rawTemplates.map(t => {
+      const header = t.components?.find(c => c.type === 'HEADER');
+      const body = t.components?.find(c => c.type === 'BODY');
+      const footer = t.components?.find(c => c.type === 'FOOTER');
+      const bodyExample = body?.example?.body_text?.[0] || null; // ["John","25 Ocak ..."]
+
+      return {
+        id: t.id,
+        name: t.name,
+        language: t.language,
+        status: t.status,
+        category: t.category,
+        header_text: header?.text || null,
+        body_text: body?.text || null,
+        footer_text: footer?.text || null,
+        body_example: bodyExample,
+      };
+    });
+    console.log('[TEMPLATE] İşlenmiş template sayısı:', templates.length);
 
     // KVKK: Outbound webhook audit log
     logFromRequest(req, ACTIONS.WEBHOOK_OUTBOUND, 'webhook', null, {
