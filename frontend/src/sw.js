@@ -5,6 +5,14 @@ import { precacheAndRoute, cleanupOutdatedCaches } from 'workbox-precaching';
 precacheAndRoute(self.__WB_MANIFEST);
 cleanupOutdatedCaches();
 
+// Yeni SW hemen devreye girsin — bekleme durumunda kalmaz
+self.skipWaiting();
+
+// Aktivasyon sonrası mevcut sekmeleri de yeni SW'ye bağla
+self.addEventListener('activate', (event) => {
+  event.waitUntil(clients.claim());
+});
+
 // ─── Web Push Bildirimleri ────────────────────────────────────────────────────
 
 self.addEventListener('push', (event) => {

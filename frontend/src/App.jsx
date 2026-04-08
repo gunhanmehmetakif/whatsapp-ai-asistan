@@ -39,7 +39,16 @@ function UpdateToast() {
       setShow(true);
     };
     navigator.serviceWorker?.addEventListener('controllerchange', onControllerChange);
-    return () => navigator.serviceWorker?.removeEventListener('controllerchange', onControllerChange);
+
+    // Her 10 dakikada bir SW güncelleme kontrolü (tab açık kalsa bile)
+    const interval = setInterval(() => {
+      navigator.serviceWorker?.getRegistration().then(reg => reg?.update());
+    }, 10 * 60 * 1000);
+
+    return () => {
+      navigator.serviceWorker?.removeEventListener('controllerchange', onControllerChange);
+      clearInterval(interval);
+    };
   }, []);
 
   if (!show) return null;
