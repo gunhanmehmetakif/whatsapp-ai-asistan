@@ -20,10 +20,10 @@ const { validateWebhookUrl, validateWebhookUrlStrict } = require('../utils/webho
  * n8n'e gönderilecek payload'ı standart formatta oluşturur.
  * Tüm outbound webhook çağrıları bu fonksiyonu kullanmalıdır.
  */
-function buildWebhookPayload({ session_id, mesaj_formatı, mesaj_içeriği, context_message_id, file_base64, file_name, file_size, file_type, file_id, template_name, template_language, template_variables, zaman }) {
-  const payload = { session_id, mesaj_formatı, zaman };
+function buildWebhookPayload({ session_id, message_type, message_content, context_message_id, file_base64, file_name, file_size, file_type, file_id, template_name, template_language, template_variables, timestamp }) {
+  const payload = { session_id, message_type, timestamp };
 
-  if (mesaj_içeriği != null) payload.mesaj_içeriği = mesaj_içeriği;
+  if (message_content != null) payload.message_content = message_content;
   if (context_message_id)   payload.context_message_id = context_message_id;
   if (file_base64)          payload.file_base64 = file_base64;
   if (file_name)            payload.file_name = file_name;
@@ -162,17 +162,17 @@ const upload = multer({
  * Dışarıdan gelen mesajları kabul eder (webhook endpoint)
  * GÜVENLİK: Kullanıcıya özel API key ile kimlik doğrulama
  * Body: {
- *   session_id, mesaj_formatı, mesaj_içeriği?,
+ *   session_id, message_type, message_content?,
  *   file_base64?, file_url?, file_name?, file_type?
  * }
  * NOT: session_id zorunludur. phone_number_id webhook auth middleware'den gelir.
  */
 router.post('/incoming', verifyWebhookKey, [
   body('session_id').notEmpty().withMessage('session_id gerekli').isString(),
-  body('mesaj_formatı').isIn(['text', 'image', 'file', 'document', 'video', 'audio', 'location', 'sticker']).withMessage('Geçersiz mesaj formatı'),
+  body('message_type').isIn(['text', 'image', 'file', 'document', 'video', 'audio', 'location', 'sticker']).withMessage('Geçersiz mesaj formatı'),
   body('mesaj_id').optional().isString(),
   body('context_id').optional().isString(), // Yanıtlanan mesajın whatsapp_message_id'si
-  body('mesaj_içeriği').optional().isString(),
+  body('message_content').optional().isString(),
   body('latitude').optional().isFloat({ min: -90, max: 90 }),
   body('longitude').optional().isFloat({ min: -180, max: 180 }),
   body('location_name').optional().isString(), // Adres/yer adı (opsiyonel)
@@ -191,15 +191,15 @@ router.post('/incoming', verifyWebhookKey, [
   const phone_number_id = req.webhookUser.phone_number_id;
 
   const {
-    session_id, mesaj_id, mesaj_içeriği,
+    session_id, mesaj_id, message_content,
     file_base64, file_url, file_name, file_type, context_id,
     latitude, longitude, location_name
   } = req.body;
   // WhatsApp 'document' → sistemde 'file' olarak normalize et
-  const mesaj_formatı = req.body.mesaj_formatı === 'document' ? 'file' : req.body.mesaj_formatı;
+  const message_type = req.body.message_type === 'document' ? 'file' : req.body.message_type;
 
   // Konum mesajı için lat/lng zorunlu
-  if (mesaj_formatı === 'location' && (latitude == null || longitude == null)) {
+  if (message_type === 'location' && (latitude == null || longitude == null)) {
     return res.status(400).json({ error: 'Konum mesajı için latitude ve longitude gereklidir' });
   }
 
@@ -245,7 +245,7 @@ router.post('/incoming', verifyWebhookKey, [
     const dek = await getUserDEK(pool, kullancı_id);
 
     // Dosya işleme (base64 veya URL)
-    if ((file_base64 || file_url) && (mesaj_formatı === 'image' || mesaj_formatı === 'file' || mesaj_formatı === 'video' || mesaj_formatı === 'audio' || mesaj_formatı === 'sticker')) {
+    if ((file_base64 || file_url) && (message_type === 'image' || message_type === 'file' || message_type === 'video' || message_type === 'audio' || message_type === 'sticker')) {
       try {
         let fileBuffer;
         let fileName = file_name || 'file';
@@ -348,7 +348,7 @@ router.post('/incoming', verifyWebhookKey, [
 
     // Konum mesajı için metadata oluştur
     let resolvedLocationName = location_name || null;
-    if (mesaj_formatı === 'location' && !resolvedLocationName) {
+    if (message_type === 'location' && !resolvedLocationName) {
       try {
         const geoRes = await axios.get(
           `https://nominatim.openstreetmap.org/reverse?format=json&lat=${parseFloat(latitude)}&lon=${parseFloat(longitude)}`,
@@ -362,12 +362,12 @@ router.post('/incoming', verifyWebhookKey, [
         console.warn('[Nominatim] Reverse geocoding başarısız, koordinatlar kaydediliyor:', geoErr.message);
       }
     }
-    const msgMetadata = mesaj_formatı === 'location'
+    const msgMetadata = message_type === 'location'
       ? { latitude: parseFloat(latitude), longitude: parseFloat(longitude), location_name: resolvedLocationName }
       : null;
 
     // KVKK: Hassas verileri şifrele
-    const encMesaj = encryptText(mesaj_içeriği || null, dek);
+    const encMesaj = encryptText(message_content || null, dek);
     const encMetadata = msgMetadata ? encryptJSON(msgMetadata, dek) : '{}';
     const encSnapshot = repliedToSnapshot ? encryptJSON(repliedToSnapshot, dek) : null;
 
@@ -376,7 +376,7 @@ router.post('/incoming', verifyWebhookKey, [
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW())
        ON CONFLICT (whatsapp_message_id) DO NOTHING
        RETURNING *`,
-      [personId, 'in', mesaj_formatı, encMesaj, fileId, 'delivered', mesaj_id || null, repliedToId, encSnapshot, encMetadata]
+      [personId, 'in', message_type, encMesaj, fileId, 'delivered', mesaj_id || null, repliedToId, encSnapshot, encMetadata]
     );
 
     // Mesaj zaten varsa (duplicate) erken dön
@@ -402,7 +402,7 @@ router.post('/incoming', verifyWebhookKey, [
       phone_number_id: phone_number_id,
       direction: newMessage.direction,
       mesaj_turu: newMessage.mesaj_turu,
-      mesaj: mesaj_içeriği || null,
+      mesaj: message_content || null,
       file_id: newMessage.file_id,
       mesaj_durumu: newMessage.mesaj_durumu,
       zaman: newMessage.zaman,
@@ -448,12 +448,12 @@ router.post('/incoming', verifyWebhookKey, [
       } catch (_) {}
 
       const pushBody =
-        mesaj_formatı === 'text' ? (mesaj_içeriği || '').substring(0, 120)
-        : mesaj_formatı === 'image' ? '📷 Fotoğraf'
-        : mesaj_formatı === 'video' ? '🎥 Video'
-        : mesaj_formatı === 'audio' ? '🎤 Sesli mesaj'
-        : mesaj_formatı === 'location' ? '📍 Konum'
-        : mesaj_formatı === 'sticker' ? '🎭 Sticker'
+        message_type === 'text' ? (message_content || '').substring(0, 120)
+        : message_type === 'image' ? '📷 Fotoğraf'
+        : message_type === 'video' ? '🎥 Video'
+        : message_type === 'audio' ? '🎤 Sesli mesaj'
+        : message_type === 'location' ? '📍 Konum'
+        : message_type === 'sticker' ? '🎭 Sticker'
         : '📎 Dosya';
 
       // Hat adını ekle (birden fazla hat varsa)
@@ -573,7 +573,7 @@ router.post('/reaction', verifyWebhookKey, [
 /**
  * GET /api/messages/templates
  * Kullanıcının WhatsApp template listesini getirir
- * Webhook'a mesaj_formatı: "template_bilgi" isteği atar
+ * Webhook'a message_type: "template_info" isteği atar
  */
 router.get('/templates', verifyToken, async (req, res) => {
   const userId = req.user.id;
@@ -611,7 +611,7 @@ router.get('/templates', verifyToken, async (req, res) => {
     }
 
     console.log('[TEMPLATE] Webhook isteği atılıyor | userId:', userId);
-    const templatePayload = buildWebhookPayload({ mesaj_formatı: 'template_bilgi' });
+    const templatePayload = buildWebhookPayload({ message_type: 'template_info' });
     const webhookResponse = await axios.post(webhook, templatePayload, {
       timeout: 15000,
       headers: { 'Content-Type': 'application/json' }
@@ -746,11 +746,11 @@ router.post('/send-template', verifyToken, [
     // Webhook'a template gönder isteği at
     const webhookPayload = buildWebhookPayload({
       session_id,
-      mesaj_formatı: 'template_gonder',
+      message_type: 'template_send',
       template_name,
       template_language,
       template_variables,
-      zaman: newMessage.zaman,
+      timestamp: newMessage.zaman,
     });
 
     const webhookResult = await callWebhook(webhook, webhookPayload, newMessage.id, userId);
@@ -795,12 +795,12 @@ router.post('/send-template', verifyToken, [
 /**
  * POST /api/messages/send
  * Kullanıcının mesaj göndermesi
- * Body: { session_id, mesaj_formatı, mesaj_içeriği }
+ * Body: { session_id, message_type, message_content }
  */
 router.post('/send', verifyToken, [
   body('session_id').notEmpty().withMessage('Session ID gerekli'),
-  body('mesaj_formatı').optional().isIn(['text', 'image', 'file', 'document', 'video', 'audio']).withMessage('Geçersiz mesaj formatı'),
-  body('mesaj_içeriği').notEmpty().withMessage('Mesaj içeriği boş olamaz'),
+  body('message_type').optional().isIn(['text', 'image', 'file', 'document', 'video', 'audio']).withMessage('Geçersiz mesaj formatı'),
+  body('message_content').notEmpty().withMessage('Mesaj içeriği boş olamaz'),
   body('replied_to_whatsapp_id').optional().isString(), // Operatörün yanıtladığı mesajın whatsapp_message_id'si
 ], async (req, res) => {
   const errors = validationResult(req);
@@ -809,7 +809,7 @@ router.post('/send', verifyToken, [
   }
 
   const userId = req.user.id;
-  const { session_id, mesaj_formatı = 'text', mesaj_içeriği, replied_to_whatsapp_id } = req.body;
+  const { session_id, message_type: mesaj_formatı = 'text', message_content: mesaj_içeriği, replied_to_whatsapp_id } = req.body;
   const phone_number_id = parseInt(req.body.phone_number_id, 10);
 
   try {
@@ -908,10 +908,10 @@ router.post('/send', verifyToken, [
     // Webhook'a POST isteği gönder
     const webhookPayload = buildWebhookPayload({
       session_id,
-      mesaj_formatı,
-      mesaj_içeriği,
+      message_type: mesaj_formatı,
+      message_content: mesaj_içeriği,
       context_message_id: replied_to_whatsapp_id || null,
-      zaman: newMessage.zaman,
+      timestamp: newMessage.zaman,
     });
 
     const webhookResult = await callWebhook(webhookUrl, webhookPayload, newMessage.id, userId);
@@ -1510,14 +1510,14 @@ router.post('/upload', verifyToken, upload.single('file'), async (req, res) => {
 
     const webhookPayload = buildWebhookPayload({
       session_id,
-      mesaj_formatı: message.mesaj_turu,
-      mesaj_içeriği: mesaj || `[Dosya: ${req.file.originalname}]`,
+      message_type: message.mesaj_turu,
+      message_content: mesaj || `[Dosya: ${req.file.originalname}]`,
       file_id: fileId,
       file_name: req.file.originalname,
       file_size: req.file.size,
       file_type: req.file.mimetype,
       file_base64: fileBase64,
-      zaman: message.zaman,
+      timestamp: message.zaman,
     });
 
     const webhookResult = await callWebhook(webhookUrl, webhookPayload, messageId, userId);
