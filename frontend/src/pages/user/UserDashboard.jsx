@@ -540,8 +540,8 @@ const UserDashboard = () => {
         await api.post('/messages/send', {
           session_id: selectedSession.session_id,
           phone_number_id: selectedSession.phone_number_id,
-          mesaj_formatı: 'text',
-          mesaj_içeriği: messageText,
+          message_type: 'text',
+          message_content: messageText,
           ...(repliedToWhatsappId ? { replied_to_whatsapp_id: repliedToWhatsappId } : {}),
         });
       }
