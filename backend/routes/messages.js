@@ -41,11 +41,20 @@ function buildWebhookPayload({ session_id, message_type, message_content, contex
  * Webhook response'undan WhatsApp message ID'yi çıkarır.
  * n8n formatı: { message_id: "wamid..." }
  * WhatsApp API formatı: { messages: [{ id: "wamid..." }] }
+ * Alternatif formatlar da desteklenir.
  */
 function extractWhatsappMessageId(responseData) {
   if (!responseData) return null;
+  // Format 1: n8n — { message_id: "wamid..." }
   if (responseData.message_id) return responseData.message_id;
-  if (responseData.messages && responseData.messages[0]) return responseData.messages[0].id;
+  // Format 2: WhatsApp Cloud API — { messages: [{ id: "wamid..." }] }
+  if (responseData.messages && responseData.messages[0]?.id) return responseData.messages[0].id;
+  // Format 3: Düz ID — { id: "wamid..." }
+  if (responseData.id && typeof responseData.id === 'string') return responseData.id;
+  // Format 4: data wrapper — { data: { message_id: ... } }
+  if (responseData.data) return extractWhatsappMessageId(responseData.data);
+  // Format 5: result wrapper — { result: { message_id: ... } }
+  if (responseData.result) return extractWhatsappMessageId(responseData.result);
   return null;
 }
 
@@ -76,6 +85,14 @@ async function callWebhook(webhookUrl, payload, messageId, userId) {
     });
 
     const whatsappMessageId = extractWhatsappMessageId(webhookResponse.data);
+
+    // Debug: webhook yanıtını logla (whatsapp_message_id null ise uyar)
+    if (whatsappMessageId) {
+      console.log(`✅ [callWebhook] WhatsApp ID alındı: User=${userId}, MsgID=${messageId}, WaID=${whatsappMessageId}`);
+    } else {
+      console.warn(`⚠️ [callWebhook] WhatsApp ID alınamadı! User=${userId}, MsgID=${messageId}`);
+      console.warn(`   Webhook yanıtı:`, JSON.stringify(webhookResponse.data)?.substring(0, 500));
+    }
 
     // Başarılıysa sadece WhatsApp ID'yi kaydet (durumu değiştirme!)
     if (messageId) {
@@ -2261,7 +2278,7 @@ router.post('/webhook/status', verifyWebhookKey, async (req, res) => {
 
         if (updateResult.rowCount > 0) {
           const updatedMessage = updateResult.rows[0];
-          console.log(`✅ Mesaj durumu güncellendi: User ${kullancı_id}, Message ID ${updatedMessage.id} -> ${mesajDurumu}`);
+          console.log(`✅ Mesaj durumu güncellendi: User ${kullancı_id}, Message ID ${updatedMessage.id} -> ${mesajDurumu}, session=${updatedMessage.session_id}, phone_number_id=${req.webhookUser.phone_number_id}`);
 
           // Socket.IO ile gerçek zamanlı güncelleme gönder
           const io = req.app.get('io');
@@ -2275,7 +2292,16 @@ router.post('/webhook/status', verifyWebhookKey, async (req, res) => {
 
           return res.status(200).json({ success: true, message: 'Mesaj durumu güncellendi' });
         } else {
-          console.warn(`⚠️ Mesaj bulunamadı: User ${kullancı_id}, WhatsApp ID ${whatsapp_message_id}`);
+          // Detaylı debug: DB'de hangi whatsapp_message_id'ler var?
+          try {
+            const debugResult = await pool.query(
+              `SELECT id, whatsapp_message_id, mesaj_durumu, direction FROM "${kullancı_id}_chat"
+               WHERE whatsapp_message_id IS NOT NULL AND direction = 'out'
+               ORDER BY zaman DESC LIMIT 5`
+            );
+            console.warn(`⚠️ Mesaj bulunamadı: User ${kullancı_id}, WhatsApp ID "${whatsapp_message_id}"`);
+            console.warn(`   Son 5 outbound mesaj WA ID'leri:`, debugResult.rows.map(r => `[${r.id}] ${r.whatsapp_message_id} (${r.mesaj_durumu})`));
+          } catch (_) {}
           return res.status(404).json({ error: 'Mesaj bulunamadı' });
         }
       } catch (error) {
