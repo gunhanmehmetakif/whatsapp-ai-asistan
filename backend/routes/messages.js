@@ -2272,22 +2272,24 @@ router.post('/webhook/status', verifyWebhookKey, async (req, res) => {
              AND "${kullancı_id}_chat".whatsapp_message_id = $2
            RETURNING "${kullancı_id}_chat".id,
                      "${kullancı_id}_people".session_id,
+                     "${kullancı_id}_people".phone_number_id,
                      "${kullancı_id}_chat".mesaj_durumu`,
           [mesajDurumu, whatsapp_message_id]
         );
 
         if (updateResult.rowCount > 0) {
           const updatedMessage = updateResult.rows[0];
-          console.log(`✅ Mesaj durumu güncellendi: User ${kullancı_id}, Message ID ${updatedMessage.id} -> ${mesajDurumu}, session=${updatedMessage.session_id}, phone_number_id=${req.webhookUser.phone_number_id}`);
+          console.log(`✅ Mesaj durumu güncellendi: User ${kullancı_id}, Message ID ${updatedMessage.id} -> ${mesajDurumu}, session=${updatedMessage.session_id}, phone_number_id=${updatedMessage.phone_number_id}`);
 
           // Socket.IO ile gerçek zamanlı güncelleme gönder
+          // phone_number_id: mesajın gerçek hattını kullan (webhook auth hattı değil)
           const io = req.app.get('io');
           io.to(`user_${kullancı_id}`).emit('message_status_updated', {
             message_id: updatedMessage.id,
             whatsapp_message_id: whatsapp_message_id,
             session_id: updatedMessage.session_id,
             mesaj_durumu: mesajDurumu,
-            phone_number_id: req.webhookUser.phone_number_id
+            phone_number_id: updatedMessage.phone_number_id
           });
 
           return res.status(200).json({ success: true, message: 'Mesaj durumu güncellendi' });
@@ -2361,22 +2363,24 @@ router.post('/webhook/status', verifyWebhookKey, async (req, res) => {
                  AND "${kullancı_id}_chat".whatsapp_message_id = $2
                RETURNING "${kullancı_id}_chat".id,
                          "${kullancı_id}_people".session_id,
+                         "${kullancı_id}_people".phone_number_id,
                          "${kullancı_id}_chat".mesaj_durumu`,
               [mesajDurumu, whatsappMessageId]
             );
 
             if (updateResult.rowCount > 0) {
               const updatedMessage = updateResult.rows[0];
-              console.log(`✅ Mesaj durumu güncellendi: User ${kullancı_id}, Message ID ${updatedMessage.id} -> ${mesajDurumu}`);
+              console.log(`✅ Mesaj durumu güncellendi: User ${kullancı_id}, Message ID ${updatedMessage.id} -> ${mesajDurumu}, phone_number_id=${updatedMessage.phone_number_id}`);
 
               // Socket.IO ile gerçek zamanlı güncelleme gönder
+              // phone_number_id: mesajın gerçek hattını kullan (webhook auth hattı değil)
               const io = req.app.get('io');
               io.to(`user_${kullancı_id}`).emit('message_status_updated', {
                 message_id: updatedMessage.id,
                 whatsapp_message_id: whatsappMessageId,
                 session_id: updatedMessage.session_id,
                 mesaj_durumu: mesajDurumu,
-                phone_number_id: req.webhookUser.phone_number_id,
+                phone_number_id: updatedMessage.phone_number_id,
                 timestamp: timestamp
               });
             } else {
