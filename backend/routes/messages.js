@@ -187,6 +187,7 @@ const upload = multer({
 router.post('/incoming', verifyWebhookKey, [
   body('session_id').notEmpty().withMessage('session_id gerekli').isString(),
   body('message_type').isIn(['text', 'image', 'file', 'document', 'video', 'audio', 'location', 'sticker']).withMessage('Geçersiz mesaj formatı'),
+  body('sender_type').optional().isIn(['customer', 'ai']).withMessage('Geçersiz sender_type — customer veya ai olmalı'),
   body('mesaj_id').optional().isString(),
   body('context_id').optional().isString(), // Yanıtlanan mesajın whatsapp_message_id'si
   body('message_content').optional().isString(),
@@ -214,6 +215,10 @@ router.post('/incoming', verifyWebhookKey, [
   } = req.body;
   // WhatsApp 'document' → sistemde 'file' olarak normalize et
   const message_type = req.body.message_type === 'document' ? 'file' : req.body.message_type;
+  // Gönderici tipi: 'customer' (gelen, default) veya 'ai' (n8n AI cevabı, giden)
+  const senderType = req.body.sender_type === 'ai' ? 'ai' : 'customer';
+  const direction  = senderType === 'ai' ? 'out' : 'in';
+  const mesajDurumu = senderType === 'ai' ? 'sent' : 'delivered';
 
   // Konum mesajı için lat/lng zorunlu
   if (message_type === 'location' && (latitude == null || longitude == null)) {
@@ -239,20 +244,28 @@ router.post('/incoming', verifyWebhookKey, [
     let personId;
     if (peopleCheck.rows.length === 0) {
       // Yeni kişi ekle (session_id + phone_number_id)
+      const insertCols = senderType === 'customer'
+        ? `(session_id, phone_number_id, last_message_at)`
+        : `(session_id, phone_number_id)`;
       const newPerson = await pool.query(
-        `INSERT INTO "${kullancı_id}_people" (session_id, phone_number_id, last_message_at)
-         VALUES ($1, $2, NOW()) RETURNING id`,
+        `INSERT INTO "${kullancı_id}_people" ${insertCols}
+         VALUES ($1, $2${senderType === 'customer' ? ', NOW()' : ''}) RETURNING id`,
         [session_id, phone_number_id]
       );
       personId = newPerson.rows[0].id;
     } else {
       personId = peopleCheck.rows[0].id;
-      await pool.query(
-        `UPDATE "${kullancı_id}_people"
-         SET last_message_at = NOW(), updated_at = NOW()
-         WHERE id = $1`,
-        [personId]
-      );
+      if (senderType === 'customer') {
+        await pool.query(
+          `UPDATE "${kullancı_id}_people" SET last_message_at = NOW(), updated_at = NOW() WHERE id = $1`,
+          [personId]
+        );
+      } else {
+        await pool.query(
+          `UPDATE "${kullancı_id}_people" SET updated_at = NOW() WHERE id = $1`,
+          [personId]
+        );
+      }
     }
 
     let fileId = null;
@@ -389,11 +402,11 @@ router.post('/incoming', verifyWebhookKey, [
     const encSnapshot = repliedToSnapshot ? encryptJSON(repliedToSnapshot, dek) : null;
 
     const chatResult = await pool.query(
-      `INSERT INTO "${kullancı_id}_chat" (person_id, direction, mesaj_turu, mesaj, file_id, mesaj_durumu, whatsapp_message_id, replied_to_id, replied_to_snapshot, metadata, zaman)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW())
+      `INSERT INTO "${kullancı_id}_chat" (person_id, direction, mesaj_turu, mesaj, file_id, mesaj_durumu, whatsapp_message_id, replied_to_id, replied_to_snapshot, metadata, sender_type, zaman)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW())
        ON CONFLICT (whatsapp_message_id) DO NOTHING
        RETURNING *`,
-      [personId, 'in', message_type, encMesaj, fileId, 'delivered', mesaj_id || null, repliedToId, encSnapshot, encMetadata]
+      [personId, direction, message_type, encMesaj, fileId, mesajDurumu, mesaj_id || null, repliedToId, encSnapshot, encMetadata, senderType]
     );
 
     // Mesaj zaten varsa (duplicate) erken dön
@@ -418,6 +431,7 @@ router.post('/incoming', verifyWebhookKey, [
       session_id: session_id,
       phone_number_id: phone_number_id,
       direction: newMessage.direction,
+      sender_type: newMessage.sender_type,
       mesaj_turu: newMessage.mesaj_turu,
       mesaj: message_content || null,
       file_id: newMessage.file_id,
@@ -453,7 +467,7 @@ router.post('/incoming', verifyWebhookKey, [
     }
     const room = io.sockets.adapter.rooms.get(`user_${kullancı_id}`);
     const isOnline = room && room.size > 0;
-    if (!isOnline) {
+    if (!isOnline && senderType === 'customer') {
       // Kişi adını bul → KVKK: şifreli name'i çöz
       let senderName = session_id || 'Yeni mesaj';
       try {
@@ -745,8 +759,8 @@ router.post('/send-template', verifyToken, [
 
     // Mesajı DB'ye kaydet
     const chatResult = await pool.query(
-      `INSERT INTO "${userId}_chat" (person_id, direction, mesaj_turu, mesaj, mesaj_durumu, sender_ip, zaman)
-       VALUES ($1, 'out', 'template', $2, NULL, $3, NOW())
+      `INSERT INTO "${userId}_chat" (person_id, direction, mesaj_turu, mesaj, mesaj_durumu, sender_ip, sender_type, zaman)
+       VALUES ($1, 'out', 'template', $2, NULL, $3, 'agent', NOW())
        RETURNING *`,
       [personId, encMesaj, (req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim()]
     );
@@ -908,8 +922,8 @@ router.post('/send', verifyToken, [
     const encSnapshot = repliedToSnapshot ? encryptJSON(repliedToSnapshot, dek) : null;
 
     const chatResult = await pool.query(
-      `INSERT INTO "${userId}_chat" (person_id, direction, mesaj_turu, mesaj, mesaj_durumu, replied_to_id, replied_to_snapshot, sender_ip, zaman)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
+      `INSERT INTO "${userId}_chat" (person_id, direction, mesaj_turu, mesaj, mesaj_durumu, replied_to_id, replied_to_snapshot, sender_ip, sender_type, zaman)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'agent', NOW())
        RETURNING *`,
       [personId, 'out', mesaj_formatı, encMesaj, null, repliedToId, encSnapshot, (req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim()]
     );
@@ -1470,8 +1484,8 @@ router.post('/upload', verifyToken, upload.single('file'), async (req, res) => {
 
     const messageResult = await pool.query(
       `INSERT INTO "${userId}_chat"
-       (person_id, direction, mesaj_turu, mesaj, mesaj_durumu, zaman)
-       VALUES ($1, $2, $3, $4, $5, NOW())
+       (person_id, direction, mesaj_turu, mesaj, mesaj_durumu, sender_type, zaman)
+       VALUES ($1, $2, $3, $4, $5, 'agent', NOW())
        RETURNING *`,
       [personId, 'out', mesajTuru, encMesaj, null]
     );

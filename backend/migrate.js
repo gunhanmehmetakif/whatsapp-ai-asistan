@@ -143,6 +143,8 @@ BEGIN
             reactions            JSONB        NOT NULL DEFAULT ''{}'',
             metadata             JSONB        NOT NULL DEFAULT ''{}'',
             sender_ip            VARCHAR(45)  DEFAULT NULL,
+            sender_type          VARCHAR(20)  NOT NULL DEFAULT ''agent''
+                                 CHECK (sender_type IN (''customer'',''agent'',''ai'')),
             zaman                TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP
         )', NEW.id, NEW.id, NEW.id);
 
@@ -250,6 +252,8 @@ BEGIN
             reactions            JSONB        NOT NULL DEFAULT ''{}'',
             metadata             JSONB        NOT NULL DEFAULT ''{}'',
             sender_ip            VARCHAR(45)  DEFAULT NULL,
+            sender_type          VARCHAR(20)  NOT NULL DEFAULT ''agent''
+                                 CHECK (sender_type IN (''customer'',''agent'',''ai'')),
             zaman                TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP
         )', p_user_id, p_user_id, p_user_id);
 
@@ -631,6 +635,28 @@ DECLARE r RECORD;
 BEGIN
     FOR r IN SELECT id FROM users WHERE role = 'user' LOOP
         EXECUTE format('ALTER TABLE IF EXISTS "%s_chat" ADD COLUMN IF NOT EXISTS sender_ip VARCHAR(45) DEFAULT NULL', r.id);
+    END LOOP;
+END;
+$$;
+
+-- ── Mevcut kullanıcıların {id}_chat tablolarına sender_type kolonu ekle ──
+DO $$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN SELECT id FROM users WHERE role = 'user' LOOP
+        EXECUTE format(
+            'ALTER TABLE IF EXISTS "%s_chat" ADD COLUMN IF NOT EXISTS sender_type VARCHAR(20) NOT NULL DEFAULT ''agent'' CHECK (sender_type IN (''customer'',''agent'',''ai''))',
+            r.id
+        );
+        -- Mevcut gelen mesajları doğru şekilde işaretle
+        EXECUTE format(
+            'UPDATE "%s_chat" SET sender_type = ''customer'' WHERE direction = ''in'' AND sender_type = ''agent''',
+            r.id
+        );
+        EXECUTE format(
+            'CREATE INDEX IF NOT EXISTS idx_%s_chat_sender_type ON "%s_chat"(sender_type)',
+            r.id, r.id
+        );
     END LOOP;
 END;
 $$;
