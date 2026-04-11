@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
-import { Search, MoreVertical, ArrowLeft, X, ChevronUp, ChevronDown } from 'lucide-react';
+import { Search, MoreVertical, ArrowLeft, X, ChevronUp, ChevronDown, Ticket } from 'lucide-react';
 
 const ChatHeader = ({
   selectedSession,
@@ -20,6 +20,9 @@ const ChatHeader = ({
   searchResultIndex = 0,
   onPrevMatch,
   onNextMatch,
+  showTicketsSidebar,
+  onToggleTicketsSidebar,
+  ticketOpenCount = 0,
 }) => {
   const [showChatMenu, setShowChatMenu] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
@@ -92,6 +95,25 @@ const ChatHeader = ({
           </div>
         </div>
         <div className="flex items-center gap-2">
+          {onToggleTicketsSidebar && (
+            <button
+              onClick={onToggleTicketsSidebar}
+              className={`relative flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
+                showTicketsSidebar
+                  ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400'
+                  : 'text-gray-600 dark:text-d-muted hover:bg-gray-200 dark:hover:bg-white/10'
+              }`}
+              title="Talepler"
+            >
+              <Ticket className="w-4 h-4" />
+              <span className="hidden sm:inline text-xs">Talepler</span>
+              {ticketOpenCount > 0 && (
+                <span className="min-w-[18px] h-[18px] flex items-center justify-center rounded-full bg-red-500 text-white text-[10px] font-bold px-1">
+                  {ticketOpenCount > 99 ? '99+' : ticketOpenCount}
+                </span>
+              )}
+            </button>
+          )}
           <button
             onClick={openSearch}
             className={`p-2 rounded-full transition-colors ${

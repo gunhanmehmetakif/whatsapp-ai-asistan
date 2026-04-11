@@ -1,6 +1,9 @@
-import { MessageCircle, Settings, Archive, HelpCircle } from 'lucide-react';
+import { MessageCircle, Settings, Archive, HelpCircle, Ticket } from 'lucide-react';
+import { useAuth } from '../../../context/AuthContext';
 
-const Sidebar = ({ viewMode, setViewMode, archivedUnreadCount, onOpenSettings, user, connected, onOpenSupport }) => {
+const Sidebar = ({ viewMode, setViewMode, archivedUnreadCount, openTicketsCount, onOpenSettings, user, connected, onOpenSupport }) => {
+  const { modules, isAdmin } = useAuth();
+  const hasTickets = isAdmin || modules.includes('tickets');
   return (
     <aside className="w-16 hidden md:flex flex-col items-center py-4 bg-gray-50 dark:bg-d-sidebar border-r border-gray-200 dark:border-d-border shrink-0">
       {/* Online Status */}
@@ -26,6 +29,7 @@ const Sidebar = ({ viewMode, setViewMode, archivedUnreadCount, onOpenSettings, u
           className={`relative p-2 rounded-full group transition-colors ${
             viewMode === 'archived' ? 'bg-emerald-50 dark:bg-emerald-900/30' : 'hover:bg-emerald-50 dark:hover:bg-white/10'
           }`}
+          title="Arşiv"
         >
           <Archive className={`w-7 h-7 transition-colors ${
             viewMode === 'archived' ? 'text-emerald-600' : 'text-gray-600 dark:text-d-muted group-hover:text-emerald-600'
@@ -36,6 +40,24 @@ const Sidebar = ({ viewMode, setViewMode, archivedUnreadCount, onOpenSettings, u
             </span>
           )}
         </button>
+        {hasTickets && (
+          <button
+            onClick={() => setViewMode('tickets')}
+            className={`relative p-2 rounded-full group transition-colors ${
+              viewMode === 'tickets' ? 'bg-emerald-50 dark:bg-emerald-900/30' : 'hover:bg-emerald-50 dark:hover:bg-white/10'
+            }`}
+            title="Talepler"
+          >
+            <Ticket className={`w-7 h-7 transition-colors ${
+              viewMode === 'tickets' ? 'text-emerald-600' : 'text-gray-600 dark:text-d-muted group-hover:text-emerald-600'
+            }`} />
+            {openTicketsCount > 0 && (
+              <span className="absolute -top-1 -right-1 bg-red-500 text-white text-[10px] font-bold rounded-full min-w-[18px] h-[18px] flex items-center justify-center px-1">
+                {openTicketsCount > 99 ? '99+' : openTicketsCount}
+              </span>
+            )}
+          </button>
+        )}
       </div>
       <div className="flex flex-col gap-6 items-center">
         <button

@@ -2,6 +2,8 @@ import { useState, useEffect, useRef } from 'react';
 import { MessageCircle, Archive, Settings } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useSocket } from '../../context/SocketContext';
+import TaleplerPanel from './components/TaleplerPanel';
+import TicketsSidebar from './components/TicketsSidebar';
 import api, { BASE_API_URL } from '../../config/api';
 import FirstLoginModal from '../../components/FirstLoginModal';
 import { tokenStorage } from '../../utils/tokenStorage';
@@ -32,8 +34,9 @@ import TemplateModal from './components/TemplateModal';
 import NewChatModal from './components/NewChatModal';
 
 const UserDashboard = () => {
-  const { user, logout, isFirstLogin } = useAuth();
-  const { socket, connected } = useSocket();
+  const { user, logout, isFirstLogin, modules, isAdmin } = useAuth();
+  const hasTickets = isAdmin || modules.includes('tickets');
+  const { socket, connected, notificationCounts } = useSocket();
   // Kısa ömürlü media token — dosya URL'leri için (5dk, ana token URL'de taşınmaz)
   const mediaToken = useMediaToken();
 
@@ -130,6 +133,7 @@ const UserDashboard = () => {
 
   // Person Info Panel States
   const [showPersonInfo, setShowPersonInfo] = useState(false);
+  const [showTicketsSidebar, setShowTicketsSidebar] = useState(false);
   const [editMode, setEditMode] = useState(false);
   const [editedName, setEditedName] = useState('');
   const [editedAbout, setEditedAbout] = useState('');
@@ -593,6 +597,7 @@ const UserDashboard = () => {
       (p.session_id === person.session_id && p.phone_number_id === person.phone_number_id) ? { ...p, unread_count: 0 } : p
     ));
     setShowPersonInfo(false);
+    setShowTicketsSidebar(false);
     setEditMode(false);
     setReplyingTo(null);
     // Okunmamış mesajları "okundu" işaretle → badge güncellenir
@@ -1051,6 +1056,15 @@ const UserDashboard = () => {
 
   const handlePasswordChanged = () => setShowFirstLoginModal(false);
 
+  // TaleplerPanel → "Sohbete Başla" — chat ekranına geç, sidebar otomatik açık
+  const handleTaleplerOpenChat = (person) => {
+    setViewMode('chats');
+    setSelectedSession(person);
+    setShowPersonInfo(false);
+    setShowTicketsSidebar(true);
+    if (window.innerWidth < 768) setMobileView('chat');
+  };
+
   // Resize Handler
   const handleMouseDown = (e) => {
     setIsResizing(true);
@@ -1093,14 +1107,25 @@ const UserDashboard = () => {
             viewMode={viewMode}
             setViewMode={setViewMode}
             archivedUnreadCount={archivedUnreadCount}
+            openTicketsCount={notificationCounts.open_tickets || 0}
             onOpenSettings={settings.handleOpenSettings}
             user={user}
             connected={connected}
             onOpenSupport={() => setShowSupportModal(true)}
           />
 
+          {/* Talepler tam sayfa görünümü */}
+          {viewMode === 'tickets' && hasTickets && (
+            <div className="flex-1 overflow-hidden">
+              <TaleplerPanel
+                people={people}
+                onOpenChat={handleTaleplerOpenChat}
+              />
+            </div>
+          )}
+
           {/* Chat List or Settings Panel */}
-          {viewMode === 'settings' ? (
+          {viewMode !== 'tickets' && viewMode === 'settings' ? (
             <div 
               style={isMobile ? { width: '100%' } : { width: `${panelWidth}px` }}
               className="relative overflow-hidden bg-white dark:bg-d-panel border-r border-gray-200 dark:border-d-border"
@@ -1144,28 +1169,28 @@ const UserDashboard = () => {
                 <div className="absolute top-1/2 right-0 transform -translate-y-1/2 w-1 h-12 bg-gray-300 dark:bg-d-border rounded-l-full" />
               </div>
             </div>
-          ) : (
-            <div 
+          ) : viewMode !== 'tickets' ? (
+            <div
               style={isMobile ? { width: '100%' } : { width: `${panelWidth}px` }}
               className={`relative ${isMobile && mobileView === 'chat' ? 'hidden' : 'block'}`}
             >
               <ChatList
-              viewMode={viewMode}
-              searchQuery={searchQuery}
-              setSearchQuery={setSearchQuery}
-              activeTab={activeTab}
-              setActiveTab={setActiveTab}
-              filteredPeople={filteredPeople}
-              selectedSession={selectedSession}
-              onSelectPerson={handleSelectPerson}
-              onContextMenu={handleContextMenu}
-              renderLastMessage={renderLastMessage}
-              loadingPeople={loadingPeople}
-              onNewChat={() => setShowNewChatModal(true)}
-              phoneNumbers={phoneNumbers}
-              phoneFilter={phoneFilter}
-              setPhoneFilter={setPhoneFilter}
-            />
+                viewMode={viewMode}
+                searchQuery={searchQuery}
+                setSearchQuery={setSearchQuery}
+                activeTab={activeTab}
+                setActiveTab={setActiveTab}
+                filteredPeople={filteredPeople}
+                selectedSession={selectedSession}
+                onSelectPerson={handleSelectPerson}
+                onContextMenu={handleContextMenu}
+                renderLastMessage={renderLastMessage}
+                loadingPeople={loadingPeople}
+                onNewChat={() => setShowNewChatModal(true)}
+                phoneNumbers={phoneNumbers}
+                phoneFilter={phoneFilter}
+                setPhoneFilter={setPhoneFilter}
+              />
 
               {/* Resize Handle */}
               <div
@@ -1178,10 +1203,10 @@ const UserDashboard = () => {
                 <div className="absolute top-1/2 right-0 transform -translate-y-1/2 w-1 h-12 bg-gray-300 dark:bg-d-border rounded-l-full" />
               </div>
             </div>
-          )}
+          ) : null}
 
           {/* Main Chat Area or Settings Wide Panel */}
-          {viewMode !== 'settings' && (
+          {viewMode !== 'settings' && viewMode !== 'tickets' && (
             <div className={`${isMobile && mobileView !== 'chat' ? 'hidden' : 'flex'} flex-1 relative overflow-hidden`}>
               <main className="flex-1 flex flex-col bg-gray-50 dark:bg-d-panel relative overflow-hidden">
                 {!selectedSession ? (
@@ -1228,6 +1253,12 @@ const UserDashboard = () => {
                     searchResultIndex={chatSearchIndex}
                     onNextMatch={handleNextMatch}
                     onPrevMatch={handlePrevMatch}
+                    showTicketsSidebar={showTicketsSidebar}
+                    onToggleTicketsSidebar={hasTickets ? () => {
+                      setShowTicketsSidebar(prev => !prev);
+                      if (!showTicketsSidebar) setShowPersonInfo(false);
+                    } : undefined}
+                    ticketOpenCount={notificationCounts.open_tickets || 0}
                   />
 
                   <MessageArea
@@ -1288,6 +1319,13 @@ const UserDashboard = () => {
               onFavoriteToggle={handlePersonInfoFavoriteToggle}
               onBlock={handlePersonInfoBlock}
               onDeleteChat={handlePersonInfoDelete}
+            />
+
+            {/* Tickets Sidebar */}
+            <TicketsSidebar
+              show={showTicketsSidebar && !!selectedSession}
+              selectedSession={selectedSession}
+              onClose={() => setShowTicketsSidebar(false)}
             />
           </div>
           )}

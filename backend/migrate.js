@@ -697,6 +697,78 @@ $$ LANGUAGE plpgsql;
 `,
 
 // ═══════════════════════════════════════════════════════════════════════════
+// 11. TICKETS — Talep Modülü
+//     Her kullanıcı için {id}_tickets tablosu oluşturulur.
+//     processing_at ve closed_at durum geçiş zamanlarını kaydeder.
+//     Admin panel'den kullanıcı bazında açılır (is_default: false).
+// ═══════════════════════════════════════════════════════════════════════════
+`
+-- Modül tanımını ekle (is_default: false — admin açar)
+INSERT INTO modules (id, label, icon, sort_order, is_default) VALUES
+    ('tickets', 'Talepler', 'Ticket', 4, false)
+ON CONFLICT (id) DO NOTHING;
+
+-- ── Trigger: Yeni kullanıcı → otomatik tickets tablosu oluşturma ──
+CREATE OR REPLACE FUNCTION create_user_tickets_table()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF NEW.role = 'admin' THEN RETURN NEW; END IF;
+
+    EXECUTE format('
+        CREATE TABLE IF NOT EXISTS "%s_tickets" (
+            id              SERIAL PRIMARY KEY,
+            phone           VARCHAR(50) NOT NULL,
+            description     TEXT NOT NULL,
+            status          VARCHAR(20) NOT NULL DEFAULT ''acik''
+                            CHECK (status IN (''acik'',''islemde'',''kapali'')),
+            person_id       INTEGER,
+            phone_number_id INTEGER,
+            notes           TEXT,
+            processing_at   TIMESTAMP,
+            closed_at       TIMESTAMP,
+            created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )', NEW.id);
+
+    EXECUTE format('CREATE INDEX IF NOT EXISTS idx_%s_tickets_status     ON "%s_tickets"(status)',           NEW.id, NEW.id);
+    EXECUTE format('CREATE INDEX IF NOT EXISTS idx_%s_tickets_phone      ON "%s_tickets"(phone)',            NEW.id, NEW.id);
+    EXECUTE format('CREATE INDEX IF NOT EXISTS idx_%s_tickets_created_at ON "%s_tickets"(created_at DESC)', NEW.id, NEW.id);
+
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trigger_create_user_tickets_table ON users;
+CREATE TRIGGER trigger_create_user_tickets_table
+    AFTER INSERT ON users FOR EACH ROW
+    EXECUTE FUNCTION create_user_tickets_table();
+
+-- Mevcut kullanıcılar için tabloları hemen oluştur
+DO $$ DECLARE r RECORD; BEGIN
+  FOR r IN SELECT id FROM users WHERE role = 'user' LOOP
+    EXECUTE format('
+        CREATE TABLE IF NOT EXISTS "%s_tickets" (
+            id              SERIAL PRIMARY KEY,
+            phone           VARCHAR(50) NOT NULL,
+            description     TEXT NOT NULL,
+            status          VARCHAR(20) NOT NULL DEFAULT ''acik''
+                            CHECK (status IN (''acik'',''islemde'',''kapali'')),
+            person_id       INTEGER,
+            phone_number_id INTEGER,
+            notes           TEXT,
+            processing_at   TIMESTAMP,
+            closed_at       TIMESTAMP,
+            created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )', r.id);
+    EXECUTE format('CREATE INDEX IF NOT EXISTS idx_%s_tickets_status     ON "%s_tickets"(status)',           r.id, r.id);
+    EXECUTE format('CREATE INDEX IF NOT EXISTS idx_%s_tickets_phone      ON "%s_tickets"(phone)',            r.id, r.id);
+    EXECUTE format('CREATE INDEX IF NOT EXISTS idx_%s_tickets_created_at ON "%s_tickets"(created_at DESC)', r.id, r.id);
+  END LOOP;
+END; $$;
+`,
+
+// ═══════════════════════════════════════════════════════════════════════════
 // 10. ORDERS — Sipariş Modülü
 //     Her kullanıcı için {id}_orders tablosu oluşturulur (chat paterniyle aynı)
 //     Şifreli alanlar: customer_name, customer_phone, delivery_address, products, note
@@ -704,7 +776,8 @@ $$ LANGUAGE plpgsql;
 `
 -- Modül tanımını ekle
 INSERT INTO modules (id, label, icon, sort_order, is_default) VALUES
-    ('orders', 'Siparişler', 'ShoppingCart', 3, false)
+    ('orders', 'Siparişler', 'ShoppingCart', 3, false),
+    ('tickets', 'Talepler', 'Ticket', 4, false)
 ON CONFLICT (id) DO NOTHING;
 
 -- ── Trigger: Yeni kullanıcı → otomatik orders tablosu oluşturma ──

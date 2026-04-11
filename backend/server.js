@@ -137,6 +137,7 @@ const preferencesRoutes = require('./routes/preferences');
 const supportRoutes = require('./routes/support');
 const pushRoutes = require('./routes/push');
 const ordersRoutes = require('./routes/orders');
+const ticketsRoutes = require('./routes/tickets');
 const { verifyToken } = require('./middleware/auth');
 
 // ─── Bildirim Sayacı Yardımcı Fonksiyon ─────────────────────────────────────
@@ -144,6 +145,9 @@ const { verifyToken } = require('./middleware/auth');
 // server.js'den ve route'lardan çağrılabilir.
 async function getNotificationCounts(userId) {
   const counts = { chat: 0, queue: 0 };
+
+  let unreadMessages = 0;
+  let openTickets = 0;
 
   try {
     // Chat: tüm kişilerdeki okunmamış gelen mesaj sayısı
@@ -156,11 +160,26 @@ async function getNotificationCounts(userId) {
            AND (mesaj_durumu IS NULL OR mesaj_durumu != 'read')
        ) sub`
     );
-    counts.chat = chatResult.rows[0]?.total || 0;
+    unreadMessages = chatResult.rows[0]?.total || 0;
   } catch (err) {
     // Tablo yoksa (admin kullanıcılar gibi) sessizce 0 döner
     if (err.code !== '42P01') console.error('[Notification] Chat count error:', err.message);
   }
+
+  try {
+    // Tickets: kapanmamış talep sayısı
+    const ticketResult = await pool.query(
+      `SELECT COUNT(*)::integer AS total FROM "${userId}_tickets" WHERE status != 'kapali'`
+    );
+    openTickets = ticketResult.rows[0]?.total || 0;
+  } catch (err) {
+    // Tablo yoksa (migrate çalıştırılmamış) sessizce 0 döner
+    if (err.code !== '42P01') console.error('[Notification] Ticket count error:', err.message);
+  }
+
+  // Chat badge = okunmamış mesaj + açık talep (toplam)
+  counts.chat = unreadMessages + openTickets;
+  counts.open_tickets = openTickets; // Sidebar için ayrı alan
 
   // Queue: ileride queue tabloları eklendiğinde buraya eklenir
   // counts.queue = ...
@@ -170,6 +189,8 @@ async function getNotificationCounts(userId) {
 
 // Global erişim için export et (route dosyalarından çağrılabilir)
 app.set('getNotificationCounts', getNotificationCounts);
+// io'yu route'lardan erişilebilir yap (tickets socket bildirimleri için)
+app.set('io', io);
 
 // Health check — DB + R2 durumunu kontrol eder
 // Coolify / UptimeRobot bu endpoint'i ping'ler
@@ -220,6 +241,7 @@ app.use('/api/messages/reaction', webhookLimiter);
 app.use('/api/messages/webhook', webhookLimiter);
 app.use('/api/orders/incoming', webhookLimiter);
 app.use('/api/orders/webhook', webhookLimiter);
+app.use('/api/tickets/incoming', webhookLimiter);
 
 // KVKK: Tüm API route'larına genel rate limit (webhook'lardan SONRA — webhook kendi limiter'ını kullanır)
 app.use('/api', apiLimiter);
@@ -232,6 +254,7 @@ app.use('/api/preferences', preferencesRoutes);
 app.use('/api/support', supportRoutes);
 app.use('/api/push', pushRoutes);
 app.use('/api/orders', ordersRoutes);
+app.use('/api/tickets', ticketsRoutes);
 
 // ─── Bildirim Sayacı Endpoint ───────────────────────────────────────────────
 // GET /api/notifications/counts — Kullanıcının tüm modüllerindeki okunmamış bildirim sayıları

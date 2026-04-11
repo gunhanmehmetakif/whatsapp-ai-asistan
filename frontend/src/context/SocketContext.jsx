@@ -15,7 +15,7 @@ let notificationCountsFetched = false;
 export const SocketProvider = ({ children }) => {
   const [socket, setSocket] = useState(null);
   const [connected, setConnected] = useState(false);
-  const [notificationCounts, setNotificationCounts] = useState({ chat: 0, queue: 0 });
+  const [notificationCounts, setNotificationCounts] = useState({ chat: 0, queue: 0, open_tickets: 0 });
   const { user, logout } = useAuth();
   const socketRef = useRef(null);
   const authRetryRef = useRef(0);
@@ -35,7 +35,7 @@ export const SocketProvider = ({ children }) => {
         setConnected(false);
       }
       authRetryRef.current = 0;
-      setNotificationCounts({ chat: 0, queue: 0 });
+      setNotificationCounts({ chat: 0, queue: 0, open_tickets: 0 });
       return;
     }
 
