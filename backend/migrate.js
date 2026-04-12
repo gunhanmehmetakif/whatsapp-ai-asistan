@@ -145,6 +145,7 @@ BEGIN
             sender_ip            VARCHAR(45)  DEFAULT NULL,
             sender_type          VARCHAR(20)  NOT NULL DEFAULT ''agent''
                                  CHECK (sender_type IN (''customer'',''agent'',''ai'')),
+            webhook_error        VARCHAR(500) DEFAULT NULL,
             zaman                TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP
         )', NEW.id, NEW.id, NEW.id);
 
@@ -254,6 +255,7 @@ BEGIN
             sender_ip            VARCHAR(45)  DEFAULT NULL,
             sender_type          VARCHAR(20)  NOT NULL DEFAULT ''agent''
                                  CHECK (sender_type IN (''customer'',''agent'',''ai'')),
+            webhook_error        VARCHAR(500) DEFAULT NULL,
             zaman                TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP
         )', p_user_id, p_user_id, p_user_id);
 
@@ -656,6 +658,19 @@ BEGIN
         EXECUTE format(
             'CREATE INDEX IF NOT EXISTS idx_%s_chat_sender_type ON "%s_chat"(sender_type)',
             r.id, r.id
+        );
+    END LOOP;
+END;
+$$;
+
+-- ── Mevcut kullanıcıların {id}_chat tablolarına webhook_error kolonu ekle ──
+DO $$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN SELECT id FROM users WHERE role = 'user' LOOP
+        EXECUTE format(
+            'ALTER TABLE IF EXISTS "%s_chat" ADD COLUMN IF NOT EXISTS webhook_error VARCHAR(500) DEFAULT NULL',
+            r.id
         );
     END LOOP;
 END;

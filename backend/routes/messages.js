@@ -92,16 +92,16 @@ async function callWebhook(webhookUrl, payload, messageId, userId) {
       console.warn(`⚠️ [callWebhook] Webhook hata döndürdü: User=${userId}, MsgID=${messageId}, Hata=${webhookError}`);
       if (messageId) {
         await pool.query(
-          `UPDATE "${userId}_chat" SET mesaj_durumu = 'failed' WHERE id = $1`,
-          [messageId]
+          `UPDATE "${userId}_chat" SET mesaj_durumu = 'failed', webhook_error = $1 WHERE id = $2`,
+          [webhookError, messageId]
         );
       }
-      return { success: false, whatsappMessageId: null, error: webhookError, isTimeout: false };
+      return { success: false, whatsappMessageId: null, mesaj_durumu: 'failed', webhookError, isTimeout: false };
     }
 
     const whatsappMessageId = extractWhatsappMessageId(responseData);
 
-    // Debug: webhook yanıtını logla (whatsapp_message_id null ise uyar)
+    // n8n'den message_id geldiyse mesaj WhatsApp'a ulaştı demektir → 'sent'
     if (whatsappMessageId) {
       console.log(`✅ [callWebhook] WhatsApp ID alındı: User=${userId}, MsgID=${messageId}, WaID=${whatsappMessageId}`);
     } else {
@@ -109,15 +109,15 @@ async function callWebhook(webhookUrl, payload, messageId, userId) {
       console.warn(`   Webhook yanıtı:`, JSON.stringify(responseData)?.substring(0, 500));
     }
 
-    // Başarılıysa sadece WhatsApp ID'yi kaydet (durumu değiştirme!)
+    // Başarılıysa: whatsapp_message_id kaydet + durumu 'sent' yap
     if (messageId) {
       await pool.query(
-        `UPDATE "${userId}_chat" SET whatsapp_message_id = $1 WHERE id = $2`,
+        `UPDATE "${userId}_chat" SET whatsapp_message_id = $1, mesaj_durumu = 'sent' WHERE id = $2`,
         [whatsappMessageId, messageId]
       );
     }
 
-    return { success: true, whatsappMessageId, error: null };
+    return { success: true, whatsappMessageId, mesaj_durumu: 'sent', webhookError: null };
 
   } catch (webhookErr) {
     console.error(`Webhook error (user ${userId}):`, webhookErr.message);
@@ -132,15 +132,15 @@ async function callWebhook(webhookUrl, payload, messageId, userId) {
     if (messageId) {
       if (!isTimeout) {
         await pool.query(
-          `UPDATE "${userId}_chat" SET mesaj_durumu = 'failed' WHERE id = $1`,
-          [messageId]
+          `UPDATE "${userId}_chat" SET mesaj_durumu = 'failed', webhook_error = $1 WHERE id = $2`,
+          [error, messageId]
         );
       } else {
         console.warn(`⚠️ Webhook timeout: User ${userId}, message ${messageId} — pending olarak bırakıldı`);
       }
     }
 
-    return { success: false, whatsappMessageId: null, error, isTimeout };
+    return { success: false, whatsappMessageId: null, mesaj_durumu: isTimeout ? null : 'failed', webhookError: isTimeout ? null : error, isTimeout };
   }
 }
 
@@ -800,16 +800,17 @@ router.post('/send-template', verifyToken, [
     });
 
     const webhookResult = await callWebhook(webhook, webhookPayload, newMessage.id, userId);
-    if (webhookResult.success) {
+    if (webhookResult.mesaj_durumu) {
+      newMessage.mesaj_durumu = webhookResult.mesaj_durumu;
+    }
+    if (webhookResult.whatsappMessageId) {
       newMessage.whatsapp_message_id = webhookResult.whatsappMessageId;
-    } else if (webhookResult.error && !webhookResult.isTimeout) {
-      newMessage.mesaj_durumu = 'failed';
     }
 
     // KVKK: Outbound webhook audit log
     logFromRequest(req, ACTIONS.WEBHOOK_OUTBOUND, 'webhook', String(newMessage.id), {
       type: 'template_send', success: webhookResult.success, template: template_name,
-      ...(webhookResult.error && { error: webhookResult.error })
+      ...(webhookResult.webhookError && { error: webhookResult.webhookError })
     });
 
     // Socket.IO ile bildir
@@ -822,6 +823,7 @@ router.post('/send-template', verifyToken, [
       mesaj_turu: newMessage.mesaj_turu,
       mesaj: templateText,
       mesaj_durumu: newMessage.mesaj_durumu,
+      webhook_error: webhookResult.webhookError || null,
       zaman: newMessage.zaman
     });
 
@@ -961,17 +963,18 @@ router.post('/send', verifyToken, [
     });
 
     const webhookResult = await callWebhook(webhookUrl, webhookPayload, newMessage.id, userId);
-    if (webhookResult.success) {
+    if (webhookResult.mesaj_durumu) {
+      newMessage.mesaj_durumu = webhookResult.mesaj_durumu;
+    }
+    if (webhookResult.whatsappMessageId) {
       newMessage.whatsapp_message_id = webhookResult.whatsappMessageId;
-    } else if (webhookResult.error && !webhookResult.isTimeout) {
-      newMessage.mesaj_durumu = 'failed';
     }
 
     // KVKK: Outbound webhook audit log
     if (webhookUrl) {
       logFromRequest(req, ACTIONS.WEBHOOK_OUTBOUND, 'webhook', String(newMessage.id), {
         type: 'text_send', success: webhookResult.success,
-        ...(webhookResult.error && { error: webhookResult.error })
+        ...(webhookResult.webhookError && { error: webhookResult.webhookError })
       });
     }
 
@@ -985,6 +988,7 @@ router.post('/send', verifyToken, [
       mesaj_turu: newMessage.mesaj_turu,
       mesaj: mesaj_içeriği,
       mesaj_durumu: newMessage.mesaj_durumu,
+      webhook_error: webhookResult.webhookError || null,
       zaman: newMessage.zaman,
       replied_to_id: newMessage.replied_to_id,
       replied_to_snapshot: repliedToSnapshot,
@@ -1572,19 +1576,21 @@ router.post('/upload', verifyToken, upload.single('file'), async (req, res) => {
     if (webhookUrl) {
       logFromRequest(req, ACTIONS.WEBHOOK_OUTBOUND, 'webhook', String(messageId), {
         type: 'file_send', success: webhookResult.success, fileType: req.file?.mimetype,
-        ...(webhookResult.error && { error: webhookResult.error })
+        ...(webhookResult.webhookError && { error: webhookResult.webhookError })
       });
     }
 
     // 6. Socket.IO emit
     const io = req.app.get('io');
     const fileInfo = fileResult.rows[0];
-    
+
     io.to(`user_${userId}`).emit('message_sent', {
       ...message,
       mesaj: mesaj || null,
       session_id: session_id,
       phone_number_id: phone_number_id,
+      mesaj_durumu: webhookResult.mesaj_durumu || message.mesaj_durumu || null,
+      webhook_error: webhookResult.webhookError || null,
       file_id: fileId,
       file_name: fileInfo.file_name,
       original_name: decryptText(fileInfo.original_name, dek),

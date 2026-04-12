@@ -4,11 +4,21 @@ import { groupMessagesByDate } from '../utils/chatUtils';
 import { BASE_API_URL } from '../../../config/api';
 
 // Durum ikonu ayrı component — karmaşık ternary zincirini önler
-const StatusIcon = ({ durumu }) => {
+const StatusIcon = ({ durumu, error }) => {
   if (durumu === 'failed') return (
-    <svg className="w-3.5 h-3.5 text-red-500" viewBox="0 0 24 24" fill="currentColor">
-      <path d="M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z"/>
-    </svg>
+    <span
+      className="relative group cursor-default"
+      title={error || 'Gönderilemedi'}
+    >
+      <svg className="w-3.5 h-3.5 text-red-500" viewBox="0 0 24 24" fill="currentColor">
+        <path d="M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z"/>
+      </svg>
+      {error && (
+        <span className="pointer-events-none absolute bottom-full right-0 mb-1 z-50 whitespace-nowrap rounded bg-gray-900 dark:bg-gray-700 px-2 py-1 text-xs text-white opacity-0 group-hover:opacity-100 transition-opacity max-w-48 truncate">
+          {error}
+        </span>
+      )}
+    </span>
   );
   if (durumu === 'read') return (
     <svg className="w-3.5 h-3.5 text-blue-500" viewBox="0 0 24 24" fill="currentColor">
@@ -423,7 +433,7 @@ const MessageArea = ({ messages, loading, messagesContainerRef, token, openImage
                           minute: '2-digit',
                         })}
                       </span>
-                      {isOutgoing && <StatusIcon durumu={msg.mesaj_durumu} />}
+                      {isOutgoing && <StatusIcon durumu={msg.mesaj_durumu} error={msg.webhook_error} />}
                     </div>
                   </div>
                 )}
@@ -436,7 +446,7 @@ const MessageArea = ({ messages, loading, messagesContainerRef, token, openImage
                         minute: '2-digit',
                       })}
                     </span>
-                    {isOutgoing && <StatusIcon durumu={msg.mesaj_durumu} />}
+                    {isOutgoing && <StatusIcon durumu={msg.mesaj_durumu} error={msg.webhook_error} />}
                   </div>
                 )}
                 {/* Konum mesajında timestamp — dosya ve metin yok */}
@@ -448,7 +458,7 @@ const MessageArea = ({ messages, loading, messagesContainerRef, token, openImage
                         minute: '2-digit',
                       })}
                     </span>
-                    {isOutgoing && <StatusIcon durumu={msg.mesaj_durumu} />}
+                    {isOutgoing && <StatusIcon durumu={msg.mesaj_durumu} error={msg.webhook_error} />}
                   </div>
                 )}
               </div>

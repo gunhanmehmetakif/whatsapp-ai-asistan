@@ -483,11 +483,11 @@ const UserDashboard = () => {
 
     // Mesaj durumu güncellemesi (WhatsApp'tan gelen status)
     socket.on('message_status_updated', (data) => {
-      const { message_id, session_id, phone_number_id: pnId, mesaj_durumu } = data;
+      const { message_id, session_id, phone_number_id: pnId, mesaj_durumu, webhook_error } = data;
 
       if (isSelectedSession({ session_id, phone_number_id: pnId })) {
         setMessages(prev => prev.map(msg =>
-          msg.id === message_id ? { ...msg, mesaj_durumu } : msg
+          msg.id === message_id ? { ...msg, mesaj_durumu, ...(webhook_error !== undefined && { webhook_error }) } : msg
         ));
       }
 
