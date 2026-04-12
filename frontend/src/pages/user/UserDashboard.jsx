@@ -33,11 +33,12 @@ import ToastNotification from './components/ToastNotification';
 import SupportModal from './components/SupportModal';
 import TemplateModal from './components/TemplateModal';
 import NewChatModal from './components/NewChatModal';
+import FloatingNotifications from '../../components/FloatingNotifications';
 
 const UserDashboard = () => {
   const { user, logout, isFirstLogin, modules, isAdmin } = useAuth();
   const hasTickets = isAdmin || modules.includes('tickets');
-  const { socket, connected, notificationCounts } = useSocket();
+  const { socket, connected, notificationCounts, addNotification, makeNotification } = useSocket();
   // Kısa ömürlü media token — dosya URL'leri için (5dk, ana token URL'de taşınmaz)
   const mediaToken = useMediaToken();
 
@@ -422,6 +423,23 @@ const UserDashboard = () => {
           last_message_at: message.zaman || new Date().toISOString()
         }));
       }
+      // Gelen mesaj bildirimi — sadece okunmamışlar için (kişi seçili değilse veya sekme arka planda)
+      if (isIncoming && (!isSelectedSession(message) || document.hidden)) {
+        const person = people.find(p => matchPerson(p, message));
+        const personName = person?.name || message.session_id;
+        const msgPreview =
+          message.mesaj_turu === 'image' ? '📷 Fotoğraf' :
+          message.mesaj_turu === 'video' ? '🎥 Video' :
+          message.mesaj_turu === 'audio' ? '🎤 Ses kaydı' :
+          message.mesaj_turu === 'file'  ? '📄 Dosya' :
+          (message.mesaj || '').slice(0, 80);
+        addNotification(makeNotification(
+          'message',
+          personName,
+          msgPreview || 'Yeni mesaj',
+          { sessionId: message.session_id, phoneNumberId: message.phone_number_id }
+        ));
+      }
       setPeople(prev => {
         const updated = prev.map(p => {
           if (matchPerson(p, message)) {
@@ -518,6 +536,29 @@ const UserDashboard = () => {
     // Hat bağlantı durumu güncellemesi (Evolution API → n8n → backend → socket)
     socket.on('phone_connection_update', (data) => {
       const { phone_number_id, connection_status, connection_status_reason, connection_status_at } = data;
+      // Önceki durumu closure'dan oku (phoneNumbers socket effect dependency'de)
+      const phone = phoneNumbers.find(p => p.id === phone_number_id);
+      const prevStatus = phone?.connection_status;
+      // Bağlantı koptu bildirimi
+      if (phone && connection_status !== 'open' && connection_status !== 'connecting' && prevStatus === 'open') {
+        addNotification(makeNotification(
+          'connection_lost',
+          `"${phone.name}" hattı bağlantısı kesildi`,
+          connection_status_reason === '401' ? 'Cihaz kaldırıldı' :
+          connection_status_reason === '408' ? 'Zaman aşımı' :
+          connection_status === 'refused' ? 'QR süresi doldu' : 'Bağlantı kesildi',
+          { phoneNumberId: phone_number_id }
+        ));
+      }
+      // Bağlantı kuruldu bildirimi
+      if (phone && connection_status === 'open' && prevStatus !== 'open' && prevStatus !== undefined) {
+        addNotification(makeNotification(
+          'connection_restored',
+          `"${phone.name}" hattı bağlandı`,
+          'Mesaj göndermeye hazır',
+          { phoneNumberId: phone_number_id }
+        ));
+      }
       setPhoneNumbers(prev => prev.map(p =>
         p.id === phone_number_id
           ? { ...p, connection_status, connection_status_reason, connection_status_at }
@@ -532,7 +573,7 @@ const UserDashboard = () => {
       socket.off('reaction_update');
       socket.off('phone_connection_update');
     };
-  }, [socket, selectedSession, people, appPreferences]);
+  }, [socket, selectedSession, people, phoneNumbers, appPreferences]);
 
   // Message Handlers
   const handleSendMessage = async (e, repliedToWhatsappId = null) => {
@@ -1304,6 +1345,12 @@ const UserDashboard = () => {
                   <MessageInput
                     selectedSession={selectedSession}
                     connectionType={selectedSession?.connection_type || user?.connectionType}
+                    phoneStatus={(() => {
+                      const phone = phoneNumbers.find(p => p.id === selectedSession?.phone_number_id);
+                      if (!phone || phone.connection_type !== 'evolution_qr') return null;
+                      return { status: phone.connection_status, reason: phone.connection_status_reason, phoneName: phone.name };
+                    })()}
+                    onGoToPhones={() => setViewMode('phones')}
                     messageText={messageText}
                     setMessageText={setMessageText}
                     selectedFile={selectedFile}
@@ -1517,6 +1564,18 @@ const UserDashboard = () => {
             rendered_text,
           });
         }}
+      />
+
+      {/* Floating Bildirim Widget */}
+      <FloatingNotifications
+        notificationCounts={notificationCounts}
+        onNavigateToChat={(sessionId, phoneNumberId) => {
+          if (!sessionId) { setViewMode('chats'); return; }
+          const person = people.find(p => p.session_id === sessionId && p.phone_number_id === phoneNumberId);
+          if (person) { handleSelectPerson(person); setViewMode('chats'); }
+        }}
+        onNavigateToPhones={() => setViewMode('phones')}
+        onNavigateToTicket={() => setViewMode('tickets')}
       />
 
       {/* Toast */}

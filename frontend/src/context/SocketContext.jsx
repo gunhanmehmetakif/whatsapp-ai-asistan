@@ -12,13 +12,82 @@ let sharedSocket = null;
 let sharedSocketUserId = null;
 let notificationCountsFetched = false;
 
+// ─── Uygulama bildirimleri (mesaj, hat durumu, talep) ────────────────────────
+
+const STORAGE_KEY = 'app_notifications';
+const MAX_NOTIFICATIONS = 50;
+
+function loadStoredNotifications() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch { return []; }
+}
+
+function saveNotifications(list) {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(list)); } catch { /* ignore */ }
+}
+
+function makeNotification(type, title, body, meta = {}) {
+  return {
+    id: crypto.randomUUID(),
+    type,
+    title,
+    body,
+    read: false,
+    createdAt: new Date().toISOString(),
+    ...meta,
+  };
+}
+
 export const SocketProvider = ({ children }) => {
   const [socket, setSocket] = useState(null);
   const [connected, setConnected] = useState(false);
   const [notificationCounts, setNotificationCounts] = useState({ chat: 0, queue: 0, open_tickets: 0 });
+  const [notifications, setNotifications] = useState(() => loadStoredNotifications());
   const { user, logout } = useAuth();
   const socketRef = useRef(null);
   const authRetryRef = useRef(0);
+
+  // Bildirim yönetimi
+  const addNotification = useCallback((notification) => {
+    setNotifications(prev => {
+      const updated = [notification, ...prev].slice(0, MAX_NOTIFICATIONS);
+      saveNotifications(updated);
+      return updated;
+    });
+  }, []);
+
+  const markRead = useCallback((id) => {
+    setNotifications(prev => {
+      const updated = prev.map(n => n.id === id ? { ...n, read: true } : n);
+      saveNotifications(updated);
+      return updated;
+    });
+  }, []);
+
+  const markAllRead = useCallback(() => {
+    setNotifications(prev => {
+      const updated = prev.map(n => ({ ...n, read: true }));
+      saveNotifications(updated);
+      return updated;
+    });
+  }, []);
+
+  const clearNotification = useCallback((id) => {
+    setNotifications(prev => {
+      const updated = prev.filter(n => n.id !== id);
+      saveNotifications(updated);
+      return updated;
+    });
+  }, []);
+
+  const clearAll = useCallback(() => {
+    setNotifications([]);
+    saveNotifications([]);
+  }, []);
+
+  const unreadCount = notifications.filter(n => !n.read).length;
 
   useEffect(() => {
     if (!user) {
@@ -146,6 +215,15 @@ export const SocketProvider = ({ children }) => {
     connected,
     notificationCounts,
     refreshNotificationCounts,
+    // Uygulama bildirimleri
+    notifications,
+    unreadCount,
+    addNotification,
+    markRead,
+    markAllRead,
+    clearNotification,
+    clearAll,
+    makeNotification,
   };
 
   return <SocketContext.Provider value={value}>{children}</SocketContext.Provider>;
