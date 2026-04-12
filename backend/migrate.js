@@ -838,6 +838,19 @@ DO $$ DECLARE r RECORD; BEGIN
 END; $$;
 `,
 
+// ═══════════════════════════════════════════════════════════════════════════
+// 12. EVOLUTION API BAĞLANTI DURUMU
+//     phone_numbers tablosuna bağlantı durumu kolonları eklenir.
+//     n8n connection.update webhook → /api/messages/connection-update
+//     API key ile phone_number belirlenir, durum güncellenir.
+// ═══════════════════════════════════════════════════════════════════════════
+`
+ALTER TABLE phone_numbers ADD COLUMN IF NOT EXISTS connection_status        VARCHAR(20) DEFAULT 'unknown'
+    CHECK (connection_status IN ('open','connecting','refused','close','unknown'));
+ALTER TABLE phone_numbers ADD COLUMN IF NOT EXISTS connection_status_reason  INTEGER;
+ALTER TABLE phone_numbers ADD COLUMN IF NOT EXISTS connection_status_at      TIMESTAMP;
+`,
+
 ];
 
 async function runMigrations() {

@@ -84,14 +84,29 @@ async function callWebhook(webhookUrl, payload, messageId, userId) {
       maxBodyLength: 150 * 1024 * 1024,
     });
 
-    const whatsappMessageId = extractWhatsappMessageId(webhookResponse.data);
+    const responseData = webhookResponse.data;
+
+    // Webhook'tan hata yanıtı geldiyse: { "error": "..." }
+    if (responseData && responseData.error) {
+      const webhookError = String(responseData.error);
+      console.warn(`⚠️ [callWebhook] Webhook hata döndürdü: User=${userId}, MsgID=${messageId}, Hata=${webhookError}`);
+      if (messageId) {
+        await pool.query(
+          `UPDATE "${userId}_chat" SET mesaj_durumu = 'failed' WHERE id = $1`,
+          [messageId]
+        );
+      }
+      return { success: false, whatsappMessageId: null, error: webhookError, isTimeout: false };
+    }
+
+    const whatsappMessageId = extractWhatsappMessageId(responseData);
 
     // Debug: webhook yanıtını logla (whatsapp_message_id null ise uyar)
     if (whatsappMessageId) {
       console.log(`✅ [callWebhook] WhatsApp ID alındı: User=${userId}, MsgID=${messageId}, WaID=${whatsappMessageId}`);
     } else {
       console.warn(`⚠️ [callWebhook] WhatsApp ID alınamadı! User=${userId}, MsgID=${messageId}`);
-      console.warn(`   Webhook yanıtı:`, JSON.stringify(webhookResponse.data)?.substring(0, 500));
+      console.warn(`   Webhook yanıtı:`, JSON.stringify(responseData)?.substring(0, 500));
     }
 
     // Başarılıysa sadece WhatsApp ID'yi kaydet (durumu değiştirme!)
@@ -2441,18 +2456,122 @@ router.get('/webhook/status', (req, res) => {
 
 /**
  * GET /api/messages/phone-numbers
- * Kullanıcının aktif telefon hatlarını listeler
+ * Kullanıcının aktif telefon hatlarını listeler (bağlantı durumu dahil)
  */
 router.get('/phone-numbers', verifyToken, async (req, res) => {
   try {
     const result = await pool.query(
-      'SELECT id, name, phone, connection_type FROM phone_numbers WHERE user_id = $1 AND is_active = TRUE ORDER BY id',
+      `SELECT id, name, phone, connection_type,
+              connection_status, connection_status_reason, connection_status_at
+       FROM phone_numbers WHERE user_id = $1 AND is_active = TRUE ORDER BY id`,
       [req.user.id]
     );
     res.json({ success: true, data: result.rows });
   } catch (error) {
     console.error('Get phone numbers error:', error.message);
     res.status(500).json({ error: 'Hatlar getirilemedi' });
+  }
+});
+
+/**
+ * POST /api/messages/connection-update
+ * n8n → backend: Evolution API connection.update olayını alır,
+ * ilgili hattın bağlantı durumunu günceller ve socket ile frontend'e iletir.
+ *
+ * Auth: verifyWebhookKey (hattın API key'i → phone_number_id + user_id otomatik)
+ * Body: { state: "open"|"connecting"|"refused"|"close", statusReason: 200|401|408|428|503 }
+ */
+router.post('/connection-update', verifyWebhookKey, async (req, res) => {
+  const { state, statusReason } = req.body;
+  const { phone_number_id, user_id } = req.webhookUser;
+
+  const validStates = ['open', 'connecting', 'refused', 'close'];
+  const status = validStates.includes(state) ? state : 'unknown';
+
+  try {
+    await pool.query(
+      `UPDATE phone_numbers
+       SET connection_status = $1, connection_status_reason = $2, connection_status_at = NOW()
+       WHERE id = $3`,
+      [status, statusReason || null, phone_number_id]
+    );
+
+    const io = req.app.get('io');
+    io.to(`user_${user_id}`).emit('phone_connection_update', {
+      phone_number_id,
+      connection_status: status,
+      connection_status_reason: statusReason || null,
+      connection_status_at: new Date().toISOString(),
+    });
+
+    res.json({ success: true });
+  } catch (error) {
+    console.error('Connection update error:', error.message);
+    res.status(500).json({ error: 'Durum güncellenemedi' });
+  }
+});
+
+/**
+ * POST /api/messages/phone-numbers/:id/reconnect
+ * Kullanıcı "Yeni QR" butonuna bastığında çağrılır.
+ * Hattın mevcut webhook URL'sine { action: "connect" } gönderir,
+ * n8n Evolution API'yi çağırır ve QR kodu (veya "zaten bağlı") döner.
+ *
+ * Yanıt A — zaten bağlı:
+ *   { connected: true }
+ * Yanıt B — QR kodu:
+ *   { connected: false, qr: "data:image/png;base64,..." }
+ */
+router.post('/phone-numbers/:id/reconnect', verifyToken, async (req, res) => {
+  const phoneId = parseInt(req.params.id, 10);
+  if (!phoneId) return res.status(400).json({ error: 'Geçersiz hat ID' });
+
+  try {
+    const result = await pool.query(
+      `SELECT id, webhook, connection_type FROM phone_numbers
+       WHERE id = $1 AND user_id = $2 AND is_active = TRUE`,
+      [phoneId, req.user.id]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'Hat bulunamadı' });
+    }
+
+    const { webhook, connection_type } = result.rows[0];
+
+    if (connection_type !== 'evolution_qr') {
+      return res.status(400).json({ error: 'Bu hat QR bağlantı tipinde değil' });
+    }
+
+    if (!webhook) {
+      return res.status(400).json({ error: 'Hat webhook URL tanımlı değil' });
+    }
+
+    // n8n webhook'una connect isteği gönder
+    const evoRes = await axios.post(webhook, { action: 'connect' }, {
+      timeout: 30000,
+      headers: { 'Content-Type': 'application/json' },
+    });
+
+    // n8n'den gelen yanıt dizi içinde gelebilir
+    const data = Array.isArray(evoRes.data) ? evoRes.data[0] : evoRes.data;
+    const inner = data?.data || data;
+
+    // Zaten bağlı
+    if (inner?.instance?.state === 'open') {
+      return res.json({ connected: true });
+    }
+
+    // QR kodu
+    if (inner?.base64) {
+      return res.json({ connected: false, qr: inner.base64 });
+    }
+
+    // Beklenmedik yanıt
+    return res.json({ connected: false, qr: null });
+  } catch (error) {
+    console.error('Reconnect error:', error.message);
+    res.status(500).json({ error: 'Bağlantı isteği gönderilemedi' });
   }
 });
 

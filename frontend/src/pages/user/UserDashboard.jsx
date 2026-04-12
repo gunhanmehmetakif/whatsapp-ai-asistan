@@ -3,6 +3,7 @@ import { MessageCircle, Archive, Settings } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useSocket } from '../../context/SocketContext';
 import TaleplerPanel from './components/TaleplerPanel';
+import PhoneNumbersPanel from './components/PhoneNumbersPanel';
 import TicketsSidebar from './components/TicketsSidebar';
 import api, { BASE_API_URL } from '../../config/api';
 import FirstLoginModal from '../../components/FirstLoginModal';
@@ -514,11 +515,22 @@ const UserDashboard = () => {
       }
     });
 
+    // Hat bağlantı durumu güncellemesi (Evolution API → n8n → backend → socket)
+    socket.on('phone_connection_update', (data) => {
+      const { phone_number_id, connection_status, connection_status_reason, connection_status_at } = data;
+      setPhoneNumbers(prev => prev.map(p =>
+        p.id === phone_number_id
+          ? { ...p, connection_status, connection_status_reason, connection_status_at }
+          : p
+      ));
+    });
+
     return () => {
       socket.off('new_message');
       socket.off('message_sent');
       socket.off('message_status_updated');
       socket.off('reaction_update');
+      socket.off('phone_connection_update');
     };
   }, [socket, selectedSession, people, appPreferences]);
 
@@ -1112,6 +1124,7 @@ const UserDashboard = () => {
             user={user}
             connected={connected}
             onOpenSupport={() => setShowSupportModal(true)}
+            phoneNumbers={phoneNumbers}
           />
 
           {/* Talepler tam sayfa görünümü */}
@@ -1124,8 +1137,18 @@ const UserDashboard = () => {
             </div>
           )}
 
+          {/* WhatsApp Hatları görünümü */}
+          {viewMode === 'phones' && (
+            <div className="flex-1 overflow-hidden">
+              <PhoneNumbersPanel
+                setViewMode={setViewMode}
+                phoneNumbers={phoneNumbers}
+              />
+            </div>
+          )}
+
           {/* Chat List or Settings Panel */}
-          {viewMode !== 'tickets' && viewMode === 'settings' ? (
+          {viewMode !== 'tickets' && viewMode !== 'phones' && viewMode === 'settings' ? (
             <div 
               style={isMobile ? { width: '100%' } : { width: `${panelWidth}px` }}
               className="relative overflow-hidden bg-white dark:bg-d-panel border-r border-gray-200 dark:border-d-border"
@@ -1169,7 +1192,7 @@ const UserDashboard = () => {
                 <div className="absolute top-1/2 right-0 transform -translate-y-1/2 w-1 h-12 bg-gray-300 dark:bg-d-border rounded-l-full" />
               </div>
             </div>
-          ) : viewMode !== 'tickets' ? (
+          ) : viewMode !== 'tickets' && viewMode !== 'phones' ? (
             <div
               style={isMobile ? { width: '100%' } : { width: `${panelWidth}px` }}
               className={`relative ${isMobile && mobileView === 'chat' ? 'hidden' : 'block'}`}
@@ -1206,7 +1229,7 @@ const UserDashboard = () => {
           ) : null}
 
           {/* Main Chat Area or Settings Wide Panel */}
-          {viewMode !== 'settings' && viewMode !== 'tickets' && (
+          {viewMode !== 'settings' && viewMode !== 'tickets' && viewMode !== 'phones' && (
             <div className={`${isMobile && mobileView !== 'chat' ? 'hidden' : 'flex'} flex-1 relative overflow-hidden`}>
               <main className="flex-1 flex flex-col bg-gray-50 dark:bg-d-panel relative overflow-hidden">
                 {!selectedSession ? (

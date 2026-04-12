@@ -1,9 +1,16 @@
-import { MessageCircle, Settings, Archive, HelpCircle, Ticket } from 'lucide-react';
+import { MessageCircle, Settings, Archive, HelpCircle, Ticket, Wifi } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 
-const Sidebar = ({ viewMode, setViewMode, archivedUnreadCount, openTicketsCount, onOpenSettings, user, connected, onOpenSupport }) => {
+const Sidebar = ({ viewMode, setViewMode, archivedUnreadCount, openTicketsCount, onOpenSettings, user, connected, onOpenSupport, phoneNumbers = [] }) => {
   const { modules, isAdmin } = useAuth();
   const hasTickets = isAdmin || modules.includes('tickets');
+  const hasEvolutionPhones = phoneNumbers.some(p => p.connection_type === 'evolution_qr');
+  const hasDisconnected = phoneNumbers.some(p =>
+    p.connection_type === 'evolution_qr' &&
+    p.connection_status !== 'open' &&
+    p.connection_status !== 'connecting' &&
+    p.connection_status !== 'unknown'
+  );
   return (
     <aside className="w-16 hidden md:flex flex-col items-center py-4 bg-gray-50 dark:bg-d-sidebar border-r border-gray-200 dark:border-d-border shrink-0">
       {/* Online Status */}
@@ -60,6 +67,22 @@ const Sidebar = ({ viewMode, setViewMode, archivedUnreadCount, openTicketsCount,
         )}
       </div>
       <div className="flex flex-col gap-6 items-center">
+        {hasEvolutionPhones && (
+          <button
+            onClick={() => setViewMode('phones')}
+            className={`relative p-2 rounded-full group transition-colors ${
+              viewMode === 'phones' ? 'bg-emerald-50 dark:bg-emerald-900/30' : 'hover:bg-gray-200 dark:hover:bg-white/10'
+            }`}
+            title="WhatsApp Hatları"
+          >
+            <Wifi className={`w-7 h-7 transition-colors ${
+              viewMode === 'phones' ? 'text-emerald-600' : 'text-gray-600 dark:text-d-muted group-hover:text-emerald-600'
+            }`} />
+            {hasDisconnected && viewMode !== 'phones' && (
+              <span className="absolute top-0 right-0 w-2.5 h-2.5 bg-red-500 rounded-full border-2 border-white dark:border-d-sidebar" />
+            )}
+          </button>
+        )}
         <button
           onClick={onOpenSupport}
           className="p-2 rounded-full group transition-colors hover:bg-blue-50 dark:hover:bg-blue-900/20"
