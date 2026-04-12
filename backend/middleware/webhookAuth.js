@@ -44,22 +44,23 @@ const verifyWebhookKey = async (req, res, next) => {
   }
 
   // ── 2. API Key Kontrolü ───────────────────────────────────────────
+  // Authorization: Bearer {key}  veya  apikey: {key}  veya  x-api-key: {key}
   const authHeader = req.headers.authorization;
-  
-  if (!authHeader) {
+  const apikeyHeader = req.headers['apikey'] || req.headers['x-api-key'];
+
+  if (!authHeader && !apikeyHeader) {
     console.warn('⚠️ Webhook isteği API key olmadan geldi:', req.ip);
-    return res.status(401).json({ 
+    return res.status(401).json({
       error: 'Unauthorized',
-      message: 'API key gerekli. Authorization header\'ı eksik.'
+      message: 'API key gerekli. Authorization, apikey veya x-api-key header\'ı eksik.'
     });
   }
 
-  // Bearer token formatı kontrolü
   let apiKey;
-  if (authHeader.startsWith('Bearer ')) {
-    apiKey = authHeader.substring(7);
+  if (authHeader) {
+    apiKey = authHeader.startsWith('Bearer ') ? authHeader.substring(7) : authHeader;
   } else {
-    apiKey = authHeader;
+    apiKey = apikeyHeader;
   }
 
   if (!apiKey || apiKey.length < 10) {
