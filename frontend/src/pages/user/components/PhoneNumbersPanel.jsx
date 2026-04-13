@@ -9,7 +9,7 @@ function getStatusInfo(status, reason) {
     return { color: 'bg-emerald-500', text: 'Bağlı', canReconnect: false };
   }
   if (status === 'connecting') {
-    return { color: 'bg-yellow-400', text: 'Bağlanıyor...', canReconnect: false };
+    return { color: 'bg-yellow-400', text: 'Bağlanıyor...', canReconnect: true };
   }
   if (status === 'refused') {
     return { color: 'bg-orange-500', text: 'QR Süresi Doldu', canReconnect: true };
@@ -194,7 +194,7 @@ const PhoneNumbersPanel = ({ setViewMode, phoneNumbers }) => {
                       className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-medium transition-colors"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
-                      {isLoading ? 'Bekle...' : 'Yeni QR'}
+                      {isLoading ? 'Bekle...' : phone.connection_status === 'connecting' ? 'QR Al' : 'Yeni QR'}
                     </button>
                   )}
                 </div>
