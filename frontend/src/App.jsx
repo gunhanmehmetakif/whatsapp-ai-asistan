@@ -1,7 +1,6 @@
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
-import { AuthProvider } from './context/AuthContext';
+import { BrowserRouter, Routes, Route, Navigate, Outlet } from 'react-router-dom';
+import { AuthProvider, useAuth } from './context/AuthContext';
 import { SocketProvider } from './context/SocketContext';
-import ProtectedRoute from './components/ProtectedRoute';
 import ModuleRoute from './components/ModuleRoute';
 import AppShell from './components/AppShell';
 import VersionBadge from './components/VersionBadge';
@@ -31,7 +30,6 @@ function UpdateToast() {
   const [show, setShow] = useState(false);
 
   useEffect(() => {
-    // Service Worker güncellendiğinde bildir
     let refreshing = false;
     const onControllerChange = () => {
       if (refreshing) return;
@@ -40,7 +38,6 @@ function UpdateToast() {
     };
     navigator.serviceWorker?.addEventListener('controllerchange', onControllerChange);
 
-    // Her 10 dakikada bir SW güncelleme kontrolü (tab açık kalsa bile)
     const interval = setInterval(() => {
       navigator.serviceWorker?.getRegistration().then(reg => reg?.update());
     }, 10 * 60 * 1000);
@@ -68,34 +65,35 @@ function UpdateToast() {
   );
 }
 
-// SocketProvider sarmalı — sadece korumalı route'larda aktif
-function ProtectedWithSocket({ children, requireAdmin = false }) {
+// ─── Layout Route: Auth + Socket ─────────────────────────────────────────────
+// Giriş yapmış tüm sayfalar bu layout'un altında. SocketProvider TEK SEFER
+// oluşur, sayfa geçişlerinde ASLA unmount olmaz → state + listener korunur.
+function AuthLayout() {
+  const { user, loading } = useAuth();
+
+  if (loading) return <PageLoader />;
+  if (!user) return <Navigate to="/" replace />;
+
   return (
     <SocketProvider>
-      <ProtectedRoute requireAdmin={requireAdmin}>
-        {children}
-      </ProtectedRoute>
+      <Outlet />
     </SocketProvider>
   );
 }
 
-// Multi-panel shell sarmalı — navbar + içerik, belirli bir modüle yetki kontrolü
-function ShelledModule({ moduleId, children }) {
-  return (
-    <ProtectedWithSocket>
-      <ModuleRoute moduleId={moduleId}>
-        <AppShell>{children}</AppShell>
-      </ModuleRoute>
-    </ProtectedWithSocket>
-  );
+// ─── Layout Route: Admin ─────────────────────────────────────────────────────
+function AdminLayout() {
+  const { user } = useAuth();
+  if (user?.role !== 'admin') return <Navigate to="/home" replace />;
+  return <Outlet />;
 }
 
-// Modülsüz ama shell'li sayfa (Home, Profile)
-function Shelled({ children }) {
+// ─── Layout Route: Shell (Navbar + AppShell) ─────────────────────────────────
+function ShellLayout() {
   return (
-    <ProtectedWithSocket>
-      <AppShell>{children}</AppShell>
-    </ProtectedWithSocket>
+    <AppShell>
+      <Outlet />
+    </AppShell>
   );
 }
 
@@ -105,77 +103,34 @@ function App() {
       <BrowserRouter>
         <Suspense fallback={<PageLoader />}>
           <Routes>
+            {/* ─── Public ──────────────────────────────────────────── */}
             <Route path="/" element={<Login />} />
             <Route path="/test" element={<TestLogin />} />
             <Route path="/kvkk-aydinlatma" element={<KvkkAydinlatma />} />
 
-            {/* Ana sayfa — modül seçim ekranı */}
-            <Route
-              path="/home"
-              element={
-                <Shelled>
-                  <Home />
-                </Shelled>
-              }
-            />
+            {/* ─── Auth Required (TEK SocketProvider) ──────────────── */}
+            <Route element={<AuthLayout />}>
 
-            {/* Modüller */}
-            <Route
-              path="/m/chat"
-              element={
-                <ShelledModule moduleId="chat">
-                  <UserDashboard />
-                </ShelledModule>
-              }
-            />
-            <Route
-              path="/m/queue"
-              element={
-                <ShelledModule moduleId="queue">
-                  <QueueDashboard />
-                </ShelledModule>
-              }
-            />
-            <Route
-              path="/m/orders"
-              element={
-                <ShelledModule moduleId="orders">
-                  <OrdersDashboard />
-                </ShelledModule>
-              }
-            />
+              {/* Shell'li sayfalar (Navbar + AppShell) */}
+              <Route element={<ShellLayout />}>
+                <Route path="/home" element={<Home />} />
+                <Route path="/user/profile" element={<Profile />} />
 
-            {/* Admin — kendi layout'u, shell yok */}
-            <Route
-              path="/admin/dashboard"
-              element={
-                <ProtectedWithSocket requireAdmin={true}>
-                  <AdminDashboard />
-                </ProtectedWithSocket>
-              }
-            />
-            <Route
-              path="/admin/users/:id"
-              element={
-                <ProtectedWithSocket requireAdmin={true}>
-                  <UserDetail />
-                </ProtectedWithSocket>
-              }
-            />
+                {/* Modül route'ları */}
+                <Route path="/m/chat" element={<ModuleRoute moduleId="chat"><UserDashboard /></ModuleRoute>} />
+                <Route path="/m/queue" element={<ModuleRoute moduleId="queue"><QueueDashboard /></ModuleRoute>} />
+                <Route path="/m/orders" element={<ModuleRoute moduleId="orders"><OrdersDashboard /></ModuleRoute>} />
+              </Route>
 
-            {/* Profil & Ayarlar */}
-            <Route
-              path="/user/profile"
-              element={
-                <Shelled>
-                  <Profile />
-                </Shelled>
-              }
-            />
+              {/* Admin sayfaları (kendi layout'u, shell yok) */}
+              <Route element={<AdminLayout />}>
+                <Route path="/admin/dashboard" element={<AdminDashboard />} />
+                <Route path="/admin/users/:id" element={<UserDetail />} />
+              </Route>
+            </Route>
 
-            {/* Geriye uyumluluk: eski URL'leri yeni yapıya yönlendir */}
+            {/* ─── Geriye uyumluluk ────────────────────────────────── */}
             <Route path="/user/dashboard" element={<Navigate to="/m/chat" replace />} />
-
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </Suspense>

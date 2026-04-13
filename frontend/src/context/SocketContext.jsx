@@ -8,25 +8,7 @@ import * as bc from '../services/broadcastChannel';
 
 const SocketContext = createContext(null);
 
-// Module-level: route geçişlerinde socket bağlantısını korur
-let sharedSocket = null;
-let sharedSocketUserId = null;
-let notificationCountsFetched = false;
-let phoneNumbersFetched = false;
-let notificationsFetched = false;
-
 const MAX_NOTIFICATIONS = 50;
-
-// Geçiş dönemi: eski localStorage bildirimleri DB'ye aktarılana kadar okunur, sonra silinir
-function drainLegacyNotifications() {
-  try {
-    const raw = localStorage.getItem('app_notifications');
-    if (!raw) return [];
-    const list = JSON.parse(raw);
-    localStorage.removeItem('app_notifications');
-    return list;
-  } catch { return []; }
-}
 
 function makeNotification(type, title, body, meta = {}) {
   return {
@@ -46,13 +28,12 @@ export const SocketProvider = ({ children }) => {
   const [notificationCounts, setNotificationCounts] = useState({ chat: 0, queue: 0, open_tickets: 0 });
   const [notifications, setNotifications] = useState([]);
   const [phoneNumbers, setPhoneNumbers] = useState([]);
-  const { user, logout } = useAuth();
+  const { user } = useAuth();
   const socketRef = useRef(null);
   const authRetryRef = useRef(0);
 
-  // ─── Bildirim yönetimi (DB-backed, Faz 4) ───────────────────────────────────
+  // ─── Bildirim yönetimi (DB-backed) ──────────────────────────────────────
 
-  // Eski API (UserDashboard ve diğer bileşenler hâlâ çağırıyor — geçiş shim)
   const addNotification = useCallback((notification) => {
     setNotifications(prev => {
       if (prev.some(n => n.id === notification.id)) return prev;
@@ -62,12 +43,10 @@ export const SocketProvider = ({ children }) => {
 
   const markRead = useCallback((id) => {
     setNotifications(prev => prev.map(n => n.id === id ? { ...n, read: true } : n));
-    // Sadece DB'deki bildirimleri API'ye gönder (local UUID'ler bigint cast başarısız olur)
     const isDbId = typeof id === 'number' || /^\d+$/.test(String(id));
     if (isDbId) {
       api.post('/notifications/read', { ids: [id] }).catch(() => {});
     }
-    // Faz 9: diğer sekmelere bildir
     bc.broadcast('read', { ids: [id] });
   }, []);
 
@@ -91,17 +70,14 @@ export const SocketProvider = ({ children }) => {
 
   const unreadCount = notifications.filter(n => !n.read).length;
 
+  // ─── Socket bağlantısı ─────────────────────────────────────────────────
+  // SocketProvider artık TEK SEFER mount oluyor (AuthLayout içinde).
+  // Sayfa geçişlerinde unmount/remount OLMAZ → state korunur.
+
   useEffect(() => {
     if (!user) {
-      // Kullanıcı çıkış yaptıysa socket + BroadcastChannel kapat
-      if (sharedSocket) {
-        sharedSocket.close();
-        sharedSocket = null;
-        sharedSocketUserId = null;
-        notificationCountsFetched = false;
-        phoneNumbersFetched = false;
-      }
       if (socketRef.current) {
+        socketRef.current.close();
         socketRef.current = null;
         setSocket(null);
         setConnected(false);
@@ -110,62 +86,24 @@ export const SocketProvider = ({ children }) => {
       setNotificationCounts({ chat: 0, queue: 0, open_tickets: 0 });
       setPhoneNumbers([]);
       setNotifications([]);
-      notificationsFetched = false;
       bc.close();
       return;
     }
 
-    // Aynı kullanıcı için mevcut socket varsa tekrar bağlanma
-    if (sharedSocket && sharedSocketUserId === user.id && sharedSocket.connected) {
-      socketRef.current = sharedSocket;
-      setSocket(sharedSocket);
-      setConnected(true);
-      return;
-    }
+    // İlk yüklemede HTTP ile verileri çek
+    api.get('/notifications/counts')
+      .then(res => setNotificationCounts(res.data))
+      .catch(() => {});
 
-    // Eski socket varsa kapat (farklı kullanıcı)
-    if (sharedSocket && sharedSocketUserId !== user.id) {
-      sharedSocket.close();
-      sharedSocket = null;
-      sharedSocketUserId = null;
-      notificationCountsFetched = false;
-    }
+    api.get('/messages/phone-numbers')
+      .then(res => setPhoneNumbers(res.data?.data || res.data || []))
+      .catch(() => {});
 
-    // İlk yüklemede HTTP ile bildirim sayılarını çek (sadece 1 kez)
-    if (!notificationCountsFetched) {
-      notificationCountsFetched = true;
-      api.get('/notifications/counts')
-        .then(res => setNotificationCounts(res.data))
-        .catch(() => {}); // Sessizce geç (bağlantı yoksa)
-    }
+    api.get('/notifications?limit=50')
+      .then(res => setNotifications((res.data || []).slice(0, MAX_NOTIFICATIONS)))
+      .catch(() => {});
 
-    // Telefon hatlarını çek (bağlantı durumu için global banner)
-    if (!phoneNumbersFetched) {
-      phoneNumbersFetched = true;
-      api.get('/messages/phone-numbers')
-        .then(res => setPhoneNumbers(res.data?.data || res.data || []))
-        .catch(() => {});
-    }
-
-    // DB bildirimlerini çek — localStorage bağımlılığını kaldır (Faz 4)
-    if (!notificationsFetched) {
-      notificationsFetched = true;
-      // Önce eski localStorage'ı boşalt (geçiş)
-      const legacy = drainLegacyNotifications();
-      api.get('/notifications?limit=50')
-        .then(res => {
-          const dbList = res.data || [];
-          // Legacy bildirimleri DB listesinde olmayanlar ekle (geçici, sonra kaybolur)
-          const legacyNew = legacy.filter(l => !dbList.some(d => d.id === l.id));
-          setNotifications([...dbList, ...legacyNew].slice(0, MAX_NOTIFICATIONS));
-        })
-        .catch(() => {
-          // DB erişimi yoksa legacy listesiyle devam et
-          if (legacy.length > 0) setNotifications(legacy.slice(0, MAX_NOTIFICATIONS));
-        });
-    }
-
-    // Socket.IO v4 auth callback: her (re)connection denemesinde çağrılır.
+    // Socket.IO bağlantısı
     const newSocket = io(BASE_API_URL, {
       auth: (cb) => {
         const freshToken = tokenStorage.get();
@@ -177,14 +115,11 @@ export const SocketProvider = ({ children }) => {
       reconnectionDelayMax: 10000,
     });
 
-    sharedSocket = newSocket;
-    sharedSocketUserId = user.id;
     socketRef.current = newSocket;
 
     newSocket.on('connect', () => {
       setConnected(true);
-      authRetryRef.current = 0; // Başarılı bağlantıda sayacı sıfırla
-      // Bağlandığında odak durumunu bildir (Faz 6 — cross-tab koordinasyon)
+      authRetryRef.current = 0;
       newSocket.emit('device:focus', { focused: !document.hidden, viewingSession: null });
     });
 
@@ -192,8 +127,6 @@ export const SocketProvider = ({ children }) => {
       setConnected(false);
     });
 
-    // Auth hatası: 3 ardışık denemeden sonra oturumu sonlandır.
-    // Geçici ağ sorunları / backend restart'ları için tolerans tanır.
     newSocket.on('connect_error', (error) => {
       setConnected(false);
       if (error.message?.includes('Authentication')) {
@@ -202,11 +135,9 @@ export const SocketProvider = ({ children }) => {
           authRetryRef.current = 0;
           window.dispatchEvent(new CustomEvent('auth:session-expired'));
         }
-        // Socket.IO otomatik reconnect yapacak (reconnectionAttempts: Infinity)
       }
     });
 
-    // Uzak oturumdan çıkış sinyali (başka cihaz bu oturumu kapattı)
     newSocket.on('session:terminated', (data) => {
       const currentSid = (() => {
         try {
@@ -217,7 +148,6 @@ export const SocketProvider = ({ children }) => {
           return decoded.sid;
         } catch { return null; }
       })();
-
       if (data.all || (data.sessionId && data.sessionId === currentSid)) {
         window.dispatchEvent(new CustomEvent('auth:session-expired'));
       }
@@ -228,7 +158,7 @@ export const SocketProvider = ({ children }) => {
       setNotificationCounts(counts);
     });
 
-    // Yeni DB bildirimi geldi (Faz 4 — NotificationService'den)
+    // Yeni DB bildirimi geldi
     newSocket.on('notification:new', (notif) => {
       setNotifications(prev => {
         if (prev.some(n => n.id === notif.id)) return prev;
@@ -236,7 +166,7 @@ export const SocketProvider = ({ children }) => {
       });
     });
 
-    // Hat bağlantı durumu güncellemesi (global banner için)
+    // Hat bağlantı durumu güncellemesi
     newSocket.on('phone_connection_update', (data) => {
       const { phone_number_id, connection_status, connection_status_reason, connection_status_at } = data;
       setPhoneNumbers(prev => {
@@ -251,14 +181,14 @@ export const SocketProvider = ({ children }) => {
 
     setSocket(newSocket);
 
-    // Cleanup: sadece component unmount'ta socket'i KAPATMA
-    // Socket module-level'da yaşıyor, sadece ref'i temizle
+    // Cleanup: user değişirse (logout) socket'i kapat
     return () => {
+      newSocket.close();
       socketRef.current = null;
     };
   }, [user]);
 
-  // Faz 9: Diğer sekmelerden gelen read/dismiss eventlerini dinle
+  // Diğer sekmelerden gelen read/dismiss eventlerini dinle
   useEffect(() => {
     bc.on('read', ({ ids }) => {
       if (!ids?.length) return;
@@ -282,7 +212,7 @@ export const SocketProvider = ({ children }) => {
     };
   }, []);
 
-  // Faz 6: Window odak değiştiğinde backend'e bildir (cross-tab ses/masaüstü koordinasyonu)
+  // Window odak değiştiğinde backend'e bildir (cross-tab koordinasyon)
   useEffect(() => {
     if (!socket) return;
     const onVisibilityChange = () => {
@@ -292,7 +222,7 @@ export const SocketProvider = ({ children }) => {
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
   }, [socket]);
 
-  // Manuel bildirim sayacı yenileme (sayfa geçişlerinde kullanılabilir)
+  // Manuel bildirim sayacı yenileme
   const refreshNotificationCounts = useCallback(() => {
     if (!user) return;
     api.get('/notifications/counts')
@@ -300,7 +230,7 @@ export const SocketProvider = ({ children }) => {
       .catch(() => {});
   }, [user]);
 
-  // Hat bağlantı sorunu olan telefonlar (global banner için)
+  // Hat bağlantı sorunu olan telefonlar
   const disconnectedPhones = phoneNumbers.filter(
     p => p.connection_type === 'evolution_qr' &&
          p.connection_status !== 'open' &&
@@ -314,10 +244,8 @@ export const SocketProvider = ({ children }) => {
     notificationCounts,
     setNotificationCounts,
     refreshNotificationCounts,
-    // Telefon hatları
     phoneNumbers,
     disconnectedPhones,
-    // Uygulama bildirimleri
     notifications,
     unreadCount,
     addNotification,

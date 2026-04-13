@@ -1,6 +1,8 @@
 import { useRef, useEffect } from 'react';
+import { useNavigate, useLocation } from 'react-router-dom';
 import Navbar from './Navbar';
 import ConnectionBanner from './ConnectionBanner';
+import FloatingNotifications from './FloatingNotifications';
 import { MobileNavProvider } from '../context/MobileNavContext';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
@@ -14,16 +16,22 @@ import * as notificationManager from '../services/notificationManager';
  * Desktop: sol navbar + içerik
  * Mobile: header'lardaki hamburger butonu + drawer
  *
+ * Bu bileşen AuthLayout altında TEK SEFER render edilir.
+ * Sayfa geçişlerinde unmount OLMAZ — tüm global state korunur.
+ *
  * Burada tetiklenenler tüm korumalı sayfalarda geçerlidir:
- * - useAppSettings: tema + yazı boyutu DB'den sync (login sonrası her sayfada)
- * - usePushNotifications: Web Push aboneliği + izin isteği (ensurePermission ile)
+ * - useAppSettings: tema + yazı boyutu DB'den sync
+ * - usePushNotifications: Web Push aboneliği + izin isteği
  * - useTitleBadge: sekme başlığında "(N) Kodbox Sohbet"
- * - Global bildirim: hangi sayfada olursa olsun gelen mesajda ses + masaüstü bildirimi
+ * - Global bildirim: gelen mesajda ses + masaüstü bildirimi
+ * - FloatingNotifications: tüm sayfalarda açılan bildirim widget'ı
  */
 const AppShell = ({ children }) => {
   const { user } = useAuth();
   const { settings } = useAppSettings(user);
-  const { socket, disconnectedPhones } = useSocket();
+  const { socket, disconnectedPhones, notificationCounts } = useSocket();
+  const navigate = useNavigate();
+  const location = useLocation();
   usePushNotifications();
   useTitleBadge();
   const hasBanner = disconnectedPhones.length > 0;
@@ -54,6 +62,36 @@ const AppShell = ({ children }) => {
           {children}
         </main>
       </div>
+
+      {/* Global Floating Bildirim Widget — tüm sayfalarda görünür */}
+      <FloatingNotifications
+        notificationCounts={notificationCounts}
+        onNavigateToChat={(sessionId, phoneNumberId) => {
+          // Sohbet sayfasındaysak query param ile oturumu seç
+          if (location.pathname === '/m/chat' && sessionId) {
+            // UserDashboard custom event ile dinleyecek
+            window.dispatchEvent(new CustomEvent('navigate:chat-session', {
+              detail: { sessionId, phoneNumberId }
+            }));
+          } else {
+            navigate('/m/chat', sessionId ? { state: { sessionId, phoneNumberId } } : undefined);
+          }
+        }}
+        onNavigateToPhones={() => {
+          if (location.pathname === '/m/chat') {
+            window.dispatchEvent(new CustomEvent('navigate:view-mode', { detail: { mode: 'phones' } }));
+          } else {
+            navigate('/m/chat', { state: { viewMode: 'phones' } });
+          }
+        }}
+        onNavigateToTicket={() => {
+          if (location.pathname === '/m/chat') {
+            window.dispatchEvent(new CustomEvent('navigate:view-mode', { detail: { mode: 'tickets' } }));
+          } else {
+            navigate('/m/chat', { state: { viewMode: 'tickets' } });
+          }
+        }}
+      />
     </MobileNavProvider>
   );
 };

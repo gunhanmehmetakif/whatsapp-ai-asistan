@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { useLocation } from 'react-router-dom';
 import { MessageCircle, Archive, Settings } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useSocket } from '../../context/SocketContext';
@@ -33,12 +34,12 @@ import ToastNotification from './components/ToastNotification';
 import SupportModal from './components/SupportModal';
 import TemplateModal from './components/TemplateModal';
 import NewChatModal from './components/NewChatModal';
-import FloatingNotifications from '../../components/FloatingNotifications';
 
 const UserDashboard = () => {
   const { user, logout, isFirstLogin, modules, isAdmin } = useAuth();
   const hasTickets = isAdmin || modules.includes('tickets');
   const { socket, connected, notificationCounts, setNotificationCounts, refreshNotificationCounts, addNotification, makeNotification } = useSocket();
+  const location = useLocation();
   // Kısa ömürlü media token — dosya URL'leri için (5dk, ana token URL'de taşınmaz)
   const mediaToken = useMediaToken();
 
@@ -329,6 +330,41 @@ const UserDashboard = () => {
   };
 
   useEffect(() => { loadPeople(); loadPhoneNumbers(); }, []);
+
+  // AppShell FloatingNotifications'dan gelen navigasyon eventlerini dinle
+  useEffect(() => {
+    const handleChatSession = (e) => {
+      const { sessionId, phoneNumberId } = e.detail || {};
+      if (!sessionId) { setViewMode('chats'); return; }
+      const person = people.find(p => p.session_id === sessionId && p.phone_number_id === phoneNumberId);
+      if (person) { handleSelectPerson(person); setViewMode('chats'); }
+    };
+    const handleViewMode = (e) => {
+      const { mode } = e.detail || {};
+      if (mode) setViewMode(mode);
+    };
+    window.addEventListener('navigate:chat-session', handleChatSession);
+    window.addEventListener('navigate:view-mode', handleViewMode);
+    return () => {
+      window.removeEventListener('navigate:chat-session', handleChatSession);
+      window.removeEventListener('navigate:view-mode', handleViewMode);
+    };
+  }, [people]);
+
+  // Başka sayfadan navigate ile gelince location.state'i işle
+  useEffect(() => {
+    if (!location.state) return;
+    const { sessionId, phoneNumberId, viewMode: targetViewMode } = location.state;
+    if (targetViewMode) {
+      setViewMode(targetViewMode);
+    } else if (sessionId && people.length > 0) {
+      const person = people.find(p => p.session_id === sessionId && p.phone_number_id === phoneNumberId);
+      if (person) { handleSelectPerson(person); setViewMode('chats'); }
+    }
+    // State'i temizle — geri tuşunda tekrar tetiklenmesin
+    window.history.replaceState({}, '');
+  }, [location.state, people]);
+
   useEffect(() => {
     if (selectedSession) {
       // Session değişince state'leri sıfırla
@@ -1557,18 +1593,6 @@ const UserDashboard = () => {
             rendered_text,
           });
         }}
-      />
-
-      {/* Floating Bildirim Widget */}
-      <FloatingNotifications
-        notificationCounts={notificationCounts}
-        onNavigateToChat={(sessionId, phoneNumberId) => {
-          if (!sessionId) { setViewMode('chats'); return; }
-          const person = people.find(p => p.session_id === sessionId && p.phone_number_id === phoneNumberId);
-          if (person) { handleSelectPerson(person); setViewMode('chats'); }
-        }}
-        onNavigateToPhones={() => setViewMode('phones')}
-        onNavigateToTicket={() => setViewMode('tickets')}
       />
 
       {/* Toast */}
