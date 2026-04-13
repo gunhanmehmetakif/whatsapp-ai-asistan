@@ -19,7 +19,7 @@ router.get('/', verifyToken, async (req, res) => {
     const userId = req.user.id;
 
     const result = await pool.query(
-      `SELECT 
+      `SELECT
         theme,
         font_size,
         language,
@@ -30,9 +30,13 @@ router.get('/', verifyToken, async (req, res) => {
         email_notifications,
         enter_to_send,
         mute_archived_chats,
+        notify_types,
+        quiet_hours_start,
+        quiet_hours_end,
+        muted_sessions,
         created_at,
         updated_at
-      FROM user_preferences 
+      FROM user_preferences
       WHERE user_id = $1`,
       [userId]
     );
@@ -52,7 +56,7 @@ router.get('/', verifyToken, async (req, res) => {
 
       // Yeni oluşturulanı getir
       const newResult = await pool.query(
-        `SELECT 
+        `SELECT
           theme,
           font_size,
           language,
@@ -63,9 +67,13 @@ router.get('/', verifyToken, async (req, res) => {
           email_notifications,
           enter_to_send,
           mute_archived_chats,
+          notify_types,
+          quiet_hours_start,
+          quiet_hours_end,
+          muted_sessions,
           created_at,
           updated_at
-        FROM user_preferences 
+        FROM user_preferences
         WHERE user_id = $1`,
         [userId]
       );
@@ -98,17 +106,21 @@ router.get('/', verifyToken, async (req, res) => {
 router.put('/', verifyToken, async (req, res) => {
   try {
     const userId = req.user.id;
-    const { 
-      theme, 
-      font_size, 
-      language, 
-      sound_enabled, 
+    const {
+      theme,
+      font_size,
+      language,
+      sound_enabled,
       sound_volume,
       notifications_enabled,
       desktop_notifications,
       email_notifications,
-      enter_to_send, 
-      mute_archived_chats 
+      enter_to_send,
+      mute_archived_chats,
+      notify_types,
+      quiet_hours_start,
+      quiet_hours_end,
+      muted_sessions,
     } = req.body;
 
     // Validation
@@ -205,6 +217,53 @@ router.put('/', verifyToken, async (req, res) => {
       paramCount++;
     }
 
+    if (notify_types !== undefined) {
+      // Whitelist doğrulama: yalnız bilinen tipler ve boolean kanal değerleri kabul edilir
+      const allowedTypes = ['message', 'ticket', 'connection', 'webhook_error'];
+      const allowedChannels = ['in_app', 'desktop', 'sound', 'push'];
+      if (typeof notify_types !== 'object' || notify_types === null || Array.isArray(notify_types)) {
+        return res.status(400).json({ success: false, error: 'notify_types geçersiz format' });
+      }
+      for (const [key, val] of Object.entries(notify_types)) {
+        if (!allowedTypes.includes(key)) {
+          return res.status(400).json({ success: false, error: `Geçersiz bildirim tipi: ${key}` });
+        }
+        if (typeof val !== 'object' || val === null) {
+          return res.status(400).json({ success: false, error: `Geçersiz kanal objesi: ${key}` });
+        }
+        for (const [ch, enabled] of Object.entries(val)) {
+          if (!allowedChannels.includes(ch) || typeof enabled !== 'boolean') {
+            return res.status(400).json({ success: false, error: `Geçersiz kanal: ${key}.${ch}` });
+          }
+        }
+      }
+      updateFields.push(`notify_types = $${paramCount}::jsonb`);
+      values.push(JSON.stringify(notify_types));
+      paramCount++;
+    }
+
+    if (quiet_hours_start !== undefined) {
+      updateFields.push(`quiet_hours_start = $${paramCount}`);
+      values.push(quiet_hours_start || null); // boş string → NULL
+      paramCount++;
+    }
+
+    if (quiet_hours_end !== undefined) {
+      updateFields.push(`quiet_hours_end = $${paramCount}`);
+      values.push(quiet_hours_end || null);
+      paramCount++;
+    }
+
+    if (muted_sessions !== undefined) {
+      if (!Array.isArray(muted_sessions) || muted_sessions.length > 500
+          || !muted_sessions.every(s => typeof s === 'string' && s.length <= 120)) {
+        return res.status(400).json({ success: false, error: 'muted_sessions geçersiz (max 500 string öğe, her biri max 120 karakter)' });
+      }
+      updateFields.push(`muted_sessions = $${paramCount}`);
+      values.push(muted_sessions);
+      paramCount++;
+    }
+
     if (updateFields.length === 0) {
       return res.status(400).json({
         success: false,
@@ -220,7 +279,9 @@ router.put('/', verifyToken, async (req, res) => {
        WHERE user_id = $${paramCount}
        RETURNING theme, font_size, language, sound_enabled, sound_volume,
                  notifications_enabled, desktop_notifications, email_notifications,
-                 enter_to_send, mute_archived_chats, updated_at`,
+                 enter_to_send, mute_archived_chats,
+                 notify_types, quiet_hours_start, quiet_hours_end, muted_sessions,
+                 updated_at`,
       values
     );
 
@@ -274,7 +335,9 @@ router.post('/reset', verifyToken, async (req, res) => {
        WHERE user_id = $1
        RETURNING theme, font_size, language, sound_enabled, sound_volume,
                  notifications_enabled, desktop_notifications, email_notifications,
-                 enter_to_send, mute_archived_chats, updated_at`,
+                 enter_to_send, mute_archived_chats,
+                 notify_types, quiet_hours_start, quiet_hours_end, muted_sessions,
+                 updated_at`,
       [userId]
     );
 

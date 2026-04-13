@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { Bell, MessageCircle, WifiOff, Wifi, Ticket, X, CheckCheck, Trash2, ChevronRight } from 'lucide-react';
 import { useSocket } from '../context/SocketContext';
+import { AlertTriangle } from 'lucide-react';
 
 // ─── Yardımcılar ──────────────────────────────────────────────────────────────
 
@@ -70,7 +71,7 @@ function xyToEdge(x, y, W, H, btnW, btnH) {
 // ─── Ana Component ───────────────────────────────────────────────────────────
 
 const FloatingNotifications = ({ onNavigateToChat, onNavigateToPhones, onNavigateToTicket, notificationCounts }) => {
-  const { notifications, unreadCount, markRead, markAllRead, clearNotification, clearAll } = useSocket();
+  const { notifications, unreadCount, markRead, markAllRead, clearNotification, clearAll, disconnectedPhones } = useSocket();
 
   const [pos, setPos] = useState(loadPos);
   const [open, setOpen] = useState(false);
@@ -206,6 +207,9 @@ const FloatingNotifications = ({ onNavigateToChat, onNavigateToPhones, onNavigat
 
   const unreadMessages = notificationCounts?.chat ?? 0;
   const openTickets = notificationCounts?.open_tickets ?? 0;
+  const connectionIssueCount = disconnectedPhones?.length ?? 0;
+  // Pill badge: okunmamış bildirimler + hat sorunları
+  const totalPillCount = unreadCount + connectionIssueCount;
 
   // ─── Render ─────────────────────────────────────────────────────────────
 
@@ -234,10 +238,10 @@ const FloatingNotifications = ({ onNavigateToChat, onNavigateToPhones, onNavigat
             pos.edge === 'right' ? 'rounded-r-none' :
             pos.edge === 'top' ? 'rounded-t-none' : 'rounded-b-none'}
         `}>
-          <Bell className={`w-5 h-5 transition-colors ${unreadCount > 0 ? 'text-emerald-500' : 'text-gray-500 dark:text-d-muted'}`} />
-          {unreadCount > 0 && (
-            <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] bg-red-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center px-1 pointer-events-none">
-              {unreadCount > 99 ? '99+' : unreadCount}
+          <Bell className={`w-5 h-5 transition-colors ${connectionIssueCount > 0 ? 'text-red-500' : unreadCount > 0 ? 'text-emerald-500' : 'text-gray-500 dark:text-d-muted'}`} />
+          {totalPillCount > 0 && (
+            <span className={`absolute -top-1 -right-1 min-w-[18px] h-[18px] ${connectionIssueCount > 0 ? 'bg-red-600' : 'bg-red-500'} text-white text-[10px] font-bold rounded-full flex items-center justify-center px-1 pointer-events-none`}>
+              {totalPillCount > 99 ? '99+' : totalPillCount}
             </span>
           )}
         </div>
@@ -261,8 +265,8 @@ const FloatingNotifications = ({ onNavigateToChat, onNavigateToPhones, onNavigat
             <div className="flex items-center gap-2">
               <Bell className="w-4 h-4 text-gray-500 dark:text-d-muted" />
               <span className="font-semibold text-sm text-gray-800 dark:text-d-text">Bildirimler</span>
-              {unreadCount > 0 && (
-                <span className="bg-red-500 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full">{unreadCount}</span>
+              {totalPillCount > 0 && (
+                <span className={`text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full ${connectionIssueCount > 0 ? 'bg-red-600' : 'bg-red-500'}`}>{totalPillCount}</span>
               )}
             </div>
             <div className="flex items-center gap-1">
@@ -323,9 +327,26 @@ const FloatingNotifications = ({ onNavigateToChat, onNavigateToPhones, onNavigat
           {/* Liste */}
           <div className="flex-1 overflow-y-auto custom-scrollbar py-2 min-h-0">
             {notifications.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-10 text-gray-400 dark:text-d-muted gap-2">
-                <Bell className="w-8 h-8 opacity-30" />
-                <p className="text-sm">Bildirim yok</p>
+              <div className="flex flex-col items-center justify-center py-8 px-4 text-center gap-3">
+                {connectionIssueCount > 0 ? (
+                  <>
+                    <AlertTriangle className="w-8 h-8 text-red-400" />
+                    <p className="text-sm font-medium text-red-600 dark:text-red-400">
+                      {connectionIssueCount} hat bağlantı sorunu
+                    </p>
+                    <p className="text-xs text-gray-400 dark:text-d-muted leading-relaxed">
+                      Ekranın üstündeki kırmızı banner&apos;dan hat durumunu yönetebilirsiniz.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <Bell className="w-8 h-8 text-gray-300 dark:text-d-muted opacity-50" />
+                    <p className="text-sm text-gray-500 dark:text-d-muted">Yeni bildirim yok</p>
+                    <p className="text-xs text-gray-400 dark:text-d-muted leading-relaxed">
+                      Hat durumu ve açık talepler için yukarıdaki özet kartına bakın.
+                    </p>
+                  </>
+                )}
               </div>
             ) : (
               notifications.map((notif) => (

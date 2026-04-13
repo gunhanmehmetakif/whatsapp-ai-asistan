@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { X, Plus, AlertCircle, ChevronDown, ChevronUp } from 'lucide-react';
 import api from '../../../config/api';
+import { useSocket } from '../../../context/SocketContext';
 
 const STATUS_CFG = {
   acik:    { label: 'Açık',    dotCls: 'bg-red-500',    badgeCls: 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300' },
@@ -47,6 +48,7 @@ const TicketsSidebar = ({ show, selectedSession, onClose }) => {
   const [newDesc, setNewDesc] = useState('');
   const [creating, setCreating] = useState(false);
   const [expandedId, setExpandedId] = useState(null);
+  const { socket } = useSocket();
 
   // session_id'den telefon numarasını çıkar
   const sessionPhone = selectedSession?.session_id
@@ -78,6 +80,29 @@ const TicketsSidebar = ({ show, selectedSession, onClose }) => {
       setNewDesc('');
     }
   }, [show, loadTickets]);
+
+  // Başka sekme/cihazdan ticket değişince, panel açıksa ve bu konuşmayla ilgiliyse yenile
+  useEffect(() => {
+    if (!socket || !show) return;
+    const handler = ({ action, ticket }) => {
+      if (action === 'deleted') {
+        setTickets(prev => sortTickets(prev.filter(t => t.id !== ticket.id)));
+        return;
+      }
+      // Bu konuşmanın telefonu ticket'inkiyle eşleşiyor mu?
+      const sessionDigits = sessionPhone.replace(/\D/g, '').slice(-9);
+      const ticketDigits = (ticket?.phone || '').replace(/\D/g, '').slice(-9);
+      if (sessionDigits && ticketDigits && sessionDigits === ticketDigits) {
+        if (action === 'created') {
+          setTickets(prev => sortTickets([ticket, ...prev.filter(t => t.id !== ticket.id)]));
+        } else {
+          setTickets(prev => sortTickets(prev.map(t => t.id === ticket.id ? ticket : t)));
+        }
+      }
+    };
+    socket.on('ticket:changed', handler);
+    return () => socket.off('ticket:changed', handler);
+  }, [socket, show, sessionPhone]);
 
   const handleStatus = async (id, status) => {
     try {

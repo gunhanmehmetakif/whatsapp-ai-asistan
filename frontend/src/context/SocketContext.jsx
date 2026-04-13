@@ -4,6 +4,7 @@ import { useAuth } from './AuthContext';
 import { BASE_API_URL } from '../config/api';
 import { tokenStorage } from '../utils/tokenStorage';
 import api from '../config/api';
+import * as bc from '../services/broadcastChannel';
 
 const SocketContext = createContext(null);
 
@@ -11,21 +12,20 @@ const SocketContext = createContext(null);
 let sharedSocket = null;
 let sharedSocketUserId = null;
 let notificationCountsFetched = false;
+let phoneNumbersFetched = false;
+let notificationsFetched = false;
 
-// ─── Uygulama bildirimleri (mesaj, hat durumu, talep) ────────────────────────
-
-const STORAGE_KEY = 'app_notifications';
 const MAX_NOTIFICATIONS = 50;
 
-function loadStoredNotifications() {
+// Geçiş dönemi: eski localStorage bildirimleri DB'ye aktarılana kadar okunur, sonra silinir
+function drainLegacyNotifications() {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? JSON.parse(raw) : [];
+    const raw = localStorage.getItem('app_notifications');
+    if (!raw) return [];
+    const list = JSON.parse(raw);
+    localStorage.removeItem('app_notifications');
+    return list;
   } catch { return []; }
-}
-
-function saveNotifications(list) {
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(list)); } catch { /* ignore */ }
 }
 
 function makeNotification(type, title, body, meta = {}) {
@@ -44,59 +44,58 @@ export const SocketProvider = ({ children }) => {
   const [socket, setSocket] = useState(null);
   const [connected, setConnected] = useState(false);
   const [notificationCounts, setNotificationCounts] = useState({ chat: 0, queue: 0, open_tickets: 0 });
-  const [notifications, setNotifications] = useState(() => loadStoredNotifications());
+  const [notifications, setNotifications] = useState([]);
+  const [phoneNumbers, setPhoneNumbers] = useState([]);
   const { user, logout } = useAuth();
   const socketRef = useRef(null);
   const authRetryRef = useRef(0);
 
-  // Bildirim yönetimi
+  // ─── Bildirim yönetimi (DB-backed, Faz 4) ───────────────────────────────────
+
+  // Eski API (UserDashboard ve diğer bileşenler hâlâ çağırıyor — geçiş shim)
   const addNotification = useCallback((notification) => {
     setNotifications(prev => {
-      const updated = [notification, ...prev].slice(0, MAX_NOTIFICATIONS);
-      saveNotifications(updated);
-      return updated;
+      if (prev.some(n => n.id === notification.id)) return prev;
+      return [notification, ...prev].slice(0, MAX_NOTIFICATIONS);
     });
   }, []);
 
   const markRead = useCallback((id) => {
-    setNotifications(prev => {
-      const updated = prev.map(n => n.id === id ? { ...n, read: true } : n);
-      saveNotifications(updated);
-      return updated;
-    });
+    setNotifications(prev => prev.map(n => n.id === id ? { ...n, read: true } : n));
+    api.post('/notifications/read', { ids: [id] }).catch(() => {});
+    // Faz 9: diğer sekmelere bildir
+    bc.broadcast('read', { ids: [id] });
   }, []);
 
   const markAllRead = useCallback(() => {
-    setNotifications(prev => {
-      const updated = prev.map(n => ({ ...n, read: true }));
-      saveNotifications(updated);
-      return updated;
-    });
+    setNotifications(prev => prev.map(n => ({ ...n, read: true })));
+    api.post('/notifications/read-all').catch(() => {});
+    bc.broadcast('read-all', {});
   }, []);
 
   const clearNotification = useCallback((id) => {
-    setNotifications(prev => {
-      const updated = prev.filter(n => n.id !== id);
-      saveNotifications(updated);
-      return updated;
-    });
+    setNotifications(prev => prev.filter(n => n.id !== id));
+    api.post(`/notifications/${id}/dismiss`).catch(() => {});
+    bc.broadcast('dismiss', { id });
   }, []);
 
   const clearAll = useCallback(() => {
     setNotifications([]);
-    saveNotifications([]);
+    api.post('/notifications/dismiss-all').catch(() => {});
+    bc.broadcast('dismiss-all', {});
   }, []);
 
   const unreadCount = notifications.filter(n => !n.read).length;
 
   useEffect(() => {
     if (!user) {
-      // Kullanıcı çıkış yaptıysa socket'i kapat
+      // Kullanıcı çıkış yaptıysa socket + BroadcastChannel kapat
       if (sharedSocket) {
         sharedSocket.close();
         sharedSocket = null;
         sharedSocketUserId = null;
         notificationCountsFetched = false;
+        phoneNumbersFetched = false;
       }
       if (socketRef.current) {
         socketRef.current = null;
@@ -105,6 +104,10 @@ export const SocketProvider = ({ children }) => {
       }
       authRetryRef.current = 0;
       setNotificationCounts({ chat: 0, queue: 0, open_tickets: 0 });
+      setPhoneNumbers([]);
+      setNotifications([]);
+      notificationsFetched = false;
+      bc.close();
       return;
     }
 
@@ -132,6 +135,32 @@ export const SocketProvider = ({ children }) => {
         .catch(() => {}); // Sessizce geç (bağlantı yoksa)
     }
 
+    // Telefon hatlarını çek (bağlantı durumu için global banner)
+    if (!phoneNumbersFetched) {
+      phoneNumbersFetched = true;
+      api.get('/messages/phone-numbers')
+        .then(res => setPhoneNumbers(res.data?.data || res.data || []))
+        .catch(() => {});
+    }
+
+    // DB bildirimlerini çek — localStorage bağımlılığını kaldır (Faz 4)
+    if (!notificationsFetched) {
+      notificationsFetched = true;
+      // Önce eski localStorage'ı boşalt (geçiş)
+      const legacy = drainLegacyNotifications();
+      api.get('/notifications?limit=50')
+        .then(res => {
+          const dbList = res.data || [];
+          // Legacy bildirimleri DB listesinde olmayanlar ekle (geçici, sonra kaybolur)
+          const legacyNew = legacy.filter(l => !dbList.some(d => d.id === l.id));
+          setNotifications([...dbList, ...legacyNew].slice(0, MAX_NOTIFICATIONS));
+        })
+        .catch(() => {
+          // DB erişimi yoksa legacy listesiyle devam et
+          if (legacy.length > 0) setNotifications(legacy.slice(0, MAX_NOTIFICATIONS));
+        });
+    }
+
     // Socket.IO v4 auth callback: her (re)connection denemesinde çağrılır.
     const newSocket = io(BASE_API_URL, {
       auth: (cb) => {
@@ -151,6 +180,8 @@ export const SocketProvider = ({ children }) => {
     newSocket.on('connect', () => {
       setConnected(true);
       authRetryRef.current = 0; // Başarılı bağlantıda sayacı sıfırla
+      // Bağlandığında odak durumunu bildir (Faz 6 — cross-tab koordinasyon)
+      newSocket.emit('device:focus', { focused: !document.hidden, viewingSession: null });
     });
 
     newSocket.on('disconnect', () => {
@@ -193,6 +224,27 @@ export const SocketProvider = ({ children }) => {
       setNotificationCounts(counts);
     });
 
+    // Yeni DB bildirimi geldi (Faz 4 — NotificationService'den)
+    newSocket.on('notification:new', (notif) => {
+      setNotifications(prev => {
+        if (prev.some(n => n.id === notif.id)) return prev;
+        return [notif, ...prev].slice(0, MAX_NOTIFICATIONS);
+      });
+    });
+
+    // Hat bağlantı durumu güncellemesi (global banner için)
+    newSocket.on('phone_connection_update', (data) => {
+      const { phone_number_id, connection_status, connection_status_reason, connection_status_at } = data;
+      setPhoneNumbers(prev => {
+        if (!prev.some(p => p.id === phone_number_id)) return prev;
+        return prev.map(p =>
+          p.id === phone_number_id
+            ? { ...p, connection_status, connection_status_reason, connection_status_at }
+            : p
+        );
+      });
+    });
+
     setSocket(newSocket);
 
     // Cleanup: sadece component unmount'ta socket'i KAPATMA
@@ -202,6 +254,40 @@ export const SocketProvider = ({ children }) => {
     };
   }, [user]);
 
+  // Faz 9: Diğer sekmelerden gelen read/dismiss eventlerini dinle
+  useEffect(() => {
+    bc.on('read', ({ ids }) => {
+      if (!ids?.length) return;
+      setNotifications(prev => prev.map(n => ids.includes(n.id) ? { ...n, read: true } : n));
+    });
+    bc.on('read-all', () => {
+      setNotifications(prev => prev.map(n => ({ ...n, read: true })));
+    });
+    bc.on('dismiss', ({ id }) => {
+      if (!id) return;
+      setNotifications(prev => prev.filter(n => n.id !== id));
+    });
+    bc.on('dismiss-all', () => {
+      setNotifications([]);
+    });
+    return () => {
+      bc.off('read');
+      bc.off('read-all');
+      bc.off('dismiss');
+      bc.off('dismiss-all');
+    };
+  }, []);
+
+  // Faz 6: Window odak değiştiğinde backend'e bildir (cross-tab ses/masaüstü koordinasyonu)
+  useEffect(() => {
+    if (!socket) return;
+    const onVisibilityChange = () => {
+      socket.emit('device:focus', { focused: !document.hidden, viewingSession: null });
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [socket]);
+
   // Manuel bildirim sayacı yenileme (sayfa geçişlerinde kullanılabilir)
   const refreshNotificationCounts = useCallback(() => {
     if (!user) return;
@@ -210,11 +296,23 @@ export const SocketProvider = ({ children }) => {
       .catch(() => {});
   }, [user]);
 
+  // Hat bağlantı sorunu olan telefonlar (global banner için)
+  const disconnectedPhones = phoneNumbers.filter(
+    p => p.connection_type === 'evolution_qr' &&
+         p.connection_status !== 'open' &&
+         p.connection_status !== 'connecting' &&
+         p.connection_status !== 'unknown'
+  );
+
   const value = {
     socket,
     connected,
     notificationCounts,
+    setNotificationCounts,
     refreshNotificationCounts,
+    // Telefon hatları
+    phoneNumbers,
+    disconnectedPhones,
     // Uygulama bildirimleri
     notifications,
     unreadCount,

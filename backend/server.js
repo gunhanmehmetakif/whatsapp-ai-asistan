@@ -139,6 +139,7 @@ const pushRoutes = require('./routes/push');
 const ordersRoutes = require('./routes/orders');
 const ticketsRoutes = require('./routes/tickets');
 const { verifyToken } = require('./middleware/auth');
+const NotificationService = require('./services/NotificationService');
 
 // ─── Bildirim Sayacı Yardımcı Fonksiyon ─────────────────────────────────────
 // Kullanıcının tüm modüllerindeki okunmamış bildirim sayılarını döner.
@@ -148,22 +149,36 @@ async function getNotificationCounts(userId) {
 
   let unreadMessages = 0;
   let openTickets = 0;
+  let archivedUnread = 0;
 
   try {
-    // Chat: tüm kişilerdeki okunmamış gelen mesaj sayısı
+    // Chat: people.unread_count kolonunu kullan (Migration 13'ten itibaren hızlı SUM)
+    // Fallback: kolon yoksa chat JOIN ile hesapla
     const chatResult = await pool.query(
-      `SELECT COALESCE(SUM(sub.cnt), 0)::integer AS total
-       FROM (
-         SELECT COUNT(*) AS cnt
-         FROM "${userId}_chat"
-         WHERE direction = 'in'
-           AND (mesaj_durumu IS NULL OR mesaj_durumu != 'read')
-       ) sub`
+      `SELECT
+         COALESCE(SUM(CASE WHEN (is_archived = FALSE OR is_archived IS NULL) THEN unread_count ELSE 0 END), 0)::integer AS active,
+         COALESCE(SUM(CASE WHEN is_archived = TRUE THEN unread_count ELSE 0 END), 0)::integer AS archived
+       FROM "${userId}_people"`
     );
-    unreadMessages = chatResult.rows[0]?.total || 0;
+    unreadMessages = chatResult.rows[0]?.active || 0;
+    archivedUnread  = chatResult.rows[0]?.archived || 0;
   } catch (err) {
-    // Tablo yoksa (admin kullanıcılar gibi) sessizce 0 döner
-    if (err.code !== '42P01') console.error('[Notification] Chat count error:', err.message);
+    if (err.code !== '42P01') {
+      // Kolon henüz yoksa (migrate çalıştırılmamış) eski JOIN sorgusuna dön
+      try {
+        const fb = await pool.query(
+          `SELECT
+             COALESCE(SUM(CASE WHEN (p.is_archived = FALSE OR p.is_archived IS NULL) THEN 1 ELSE 0 END), 0)::integer AS active,
+             COALESCE(SUM(CASE WHEN p.is_archived = TRUE THEN 1 ELSE 0 END), 0)::integer AS archived
+           FROM "${userId}_chat" c
+           JOIN "${userId}_people" p ON p.id = c.person_id
+           WHERE c.direction = 'in'
+             AND (c.mesaj_durumu IS NULL OR c.mesaj_durumu != 'read')`
+        );
+        unreadMessages = fb.rows[0]?.active || 0;
+        archivedUnread  = fb.rows[0]?.archived || 0;
+      } catch { /* yoksay */ }
+    }
   }
 
   try {
@@ -179,7 +194,8 @@ async function getNotificationCounts(userId) {
 
   // Chat badge = okunmamış mesaj + açık talep (toplam)
   counts.chat = unreadMessages + openTickets;
-  counts.open_tickets = openTickets; // Sidebar için ayrı alan
+  counts.open_tickets = openTickets;  // Sidebar için ayrı alan
+  counts.archived_unread = archivedUnread; // Sidebar arşiv rozeti
 
   // Queue: ileride queue tabloları eklendiğinde buraya eklenir
   // counts.queue = ...
@@ -191,6 +207,10 @@ async function getNotificationCounts(userId) {
 app.set('getNotificationCounts', getNotificationCounts);
 // io'yu route'lardan erişilebilir yap (tickets socket bildirimleri için)
 app.set('io', io);
+
+// NotificationService singleton — io + connectedUsers enjekte edilerek başlatılır
+const notifService = NotificationService.init(io, connectedUsers);
+app.set('notifService', notifService);
 
 // Health check — DB + R2 durumunu kontrol eder
 // Coolify / UptimeRobot bu endpoint'i ping'ler
@@ -256,8 +276,9 @@ app.use('/api/push', pushRoutes);
 app.use('/api/orders', ordersRoutes);
 app.use('/api/tickets', ticketsRoutes);
 
-// ─── Bildirim Sayacı Endpoint ───────────────────────────────────────────────
-// GET /api/notifications/counts — Kullanıcının tüm modüllerindeki okunmamış bildirim sayıları
+// ─── Bildirim Endpoint'leri ──────────────────────────────────────────────────
+
+// GET /api/notifications/counts
 app.get('/api/notifications/counts', verifyToken, async (req, res) => {
   try {
     const counts = await getNotificationCounts(req.user.id);
@@ -265,6 +286,79 @@ app.get('/api/notifications/counts', verifyToken, async (req, res) => {
   } catch (error) {
     console.error('[Notification] Counts endpoint error:', error.message);
     res.status(500).json({ error: 'Bildirim sayıları alınamadı' });
+  }
+});
+
+// GET /api/notifications — Bildirim listesi (sayfalı)
+app.get('/api/notifications', verifyToken, async (req, res) => {
+  try {
+    const { limit = 50, cursor, only_unread } = req.query;
+    const ns = req.app.get('notifService');
+    const list = await ns.list(req.user.id, {
+      limit: parseInt(limit),
+      cursor: cursor || null,
+      onlyUnread: only_unread === '1' || only_unread === 'true',
+    });
+    res.json(list);
+  } catch (error) {
+    console.error('[Notification] List error:', error.message);
+    res.status(500).json({ error: 'Bildirimler alınamadı' });
+  }
+});
+
+// POST /api/notifications/read — Belirli ID'leri okundu işaretle
+app.post('/api/notifications/read', verifyToken, async (req, res) => {
+  try {
+    const { ids } = req.body;
+    if (!Array.isArray(ids) || ids.length === 0 || ids.length > 100) {
+      return res.status(400).json({ error: 'ids: 1-100 öğeli array gerekli' });
+    }
+    if (!ids.every(id => typeof id === 'string' || typeof id === 'number')) {
+      return res.status(400).json({ error: 'ids: geçersiz öğe tipi' });
+    }
+    const ns = req.app.get('notifService');
+    await ns.markRead(req.user.id, ids);
+    res.json({ success: true });
+  } catch (error) {
+    console.error('[Notification] MarkRead error:', error.message);
+    res.status(500).json({ error: 'Okundu işaretlenemedi' });
+  }
+});
+
+// POST /api/notifications/read-all — Hepsini okundu işaretle
+app.post('/api/notifications/read-all', verifyToken, async (req, res) => {
+  try {
+    const { type } = req.body;
+    const ns = req.app.get('notifService');
+    await ns.markAllRead(req.user.id, type || null);
+    res.json({ success: true });
+  } catch (error) {
+    console.error('[Notification] MarkAllRead error:', error.message);
+    res.status(500).json({ error: 'Okundu işaretlenemedi' });
+  }
+});
+
+// POST /api/notifications/:id/dismiss — Bildirimi listeden kaldır
+app.post('/api/notifications/:id/dismiss', verifyToken, async (req, res) => {
+  try {
+    const ns = req.app.get('notifService');
+    await ns.dismiss(req.user.id, req.params.id);
+    res.json({ success: true });
+  } catch (error) {
+    console.error('[Notification] Dismiss error:', error.message);
+    res.status(500).json({ error: 'Bildirim kaldırılamadı' });
+  }
+});
+
+// POST /api/notifications/dismiss-all — Tüm bildirimleri tek seferde kaldır
+app.post('/api/notifications/dismiss-all', verifyToken, async (req, res) => {
+  try {
+    const ns = req.app.get('notifService');
+    await ns.dismissAll(req.user.id);
+    res.json({ success: true });
+  } catch (error) {
+    console.error('[Notification] DismissAll error:', error.message);
+    res.status(500).json({ error: 'Bildirimler kaldırılamadı' });
   }
 });
 
@@ -322,9 +416,24 @@ io.on('connection', (socket) => {
     }
   });
 
+  // Faz 6: İstemci odak/bulanık bildirimini kaydet (cross-tab ses/masaüstü koordinasyonu)
+  socket.on('device:focus', ({ focused, viewingSession } = {}) => {
+    pool.query(
+      `INSERT INTO user_devices (user_id, socket_id, focused, viewing_session, last_seen_at)
+       VALUES ($1, $2, $3, $4, NOW())
+       ON CONFLICT (socket_id) DO UPDATE
+         SET focused = EXCLUDED.focused,
+             viewing_session = EXCLUDED.viewing_session,
+             last_seen_at = NOW()`,
+      [socket.userId, socket.id, !!focused, viewingSession || null]
+    ).catch(() => {}); // Tablo yoksa (migrate çalıştırılmamış) sessizce geç
+  });
+
   socket.on('disconnect', () => {
     console.log(`❌ User disconnected: ${socket.userNumber} (ID: ${socket.userId})`);
     connectedUsers.delete(socket.userId);
+    // Cihaz kaydını temizle
+    pool.query('DELETE FROM user_devices WHERE socket_id = $1', [socket.id]).catch(() => {});
   });
 
   socket.on('error', (error) => {

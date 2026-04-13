@@ -866,6 +866,108 @@ ALTER TABLE phone_numbers ADD COLUMN IF NOT EXISTS connection_status_reason  INT
 ALTER TABLE phone_numbers ADD COLUMN IF NOT EXISTS connection_status_at      TIMESTAMP;
 `,
 
+// ═══════════════════════════════════════════════════════════════════════════
+// 13. UNREAD COUNT KOLONU — {id}_people.unread_count
+//     Kişi başına okunmamış mesaj sayısını DB'de saklar.
+//     - Gelen mesajda +1, mark-read'de 0'a sıfırlar.
+//     - getNotificationCounts artık SUM(unread_count) ile sorgu yapar.
+// ═══════════════════════════════════════════════════════════════════════════
+`
+DO $$ DECLARE r RECORD; BEGIN
+  FOR r IN SELECT id FROM users WHERE role = 'user' LOOP
+    -- unread_count kolonu ekle
+    EXECUTE format(
+      'ALTER TABLE IF EXISTS %I ADD COLUMN IF NOT EXISTS unread_count INTEGER NOT NULL DEFAULT 0',
+      r.id || '_people'
+    );
+
+    -- Backfill: okunmamış mesaj sayısını chat tablosundan hesapla
+    EXECUTE format(
+      'UPDATE %I p SET unread_count = (
+         SELECT COUNT(*) FROM %I c
+         WHERE c.person_id = p.id
+           AND c.direction = ''in''
+           AND (c.mesaj_durumu IS NULL OR c.mesaj_durumu != ''read'')
+       )',
+      r.id || '_people', r.id || '_chat'
+    );
+
+    -- Index: SUM(unread_count) sorgularını hızlandır
+    EXECUTE format(
+      'CREATE INDEX IF NOT EXISTS %I ON %I(unread_count) WHERE unread_count > 0',
+      'idx_' || r.id || '_people_unread', r.id || '_people'
+    );
+  END LOOP;
+END; $$;
+`,
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 14. NOTIFICATIONS — Global bildirim tablosu (Faz 4)
+//     Her bildirim tipi (mesaj, talep, hat, sistem) buraya yazılır.
+//     DB-kalıcı; localStorage bağımlılığı ortadan kalkar.
+// ═══════════════════════════════════════════════════════════════════════════
+`
+CREATE TABLE IF NOT EXISTS notifications (
+  id                BIGSERIAL PRIMARY KEY,
+  user_id           INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  type              VARCHAR(40)  NOT NULL,
+  severity          VARCHAR(10)  NOT NULL DEFAULT 'info'
+                    CHECK (severity IN ('info','warn','error','critical')),
+  title             VARCHAR(200) NOT NULL,
+  body              VARCHAR(500),
+  metadata          JSONB,
+  action_url        VARCHAR(300),
+  read_at           TIMESTAMPTZ,
+  dismissed_at      TIMESTAMPTZ,
+  delivered_channels TEXT[] DEFAULT '{}',
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_notifications_user_unread
+  ON notifications(user_id, created_at DESC)
+  WHERE dismissed_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_notifications_user_created
+  ON notifications(user_id, created_at DESC);
+`,
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 15. USER_DEVICES — Çoklu sekme/cihaz takibi (Faz 6)
+//     Kullanıcının aktif socket bağlantılarını izler.
+//     online/offline kararı ve cross-tab koordinasyonu için kullanılır.
+// ═══════════════════════════════════════════════════════════════════════════
+`
+CREATE TABLE IF NOT EXISTS user_devices (
+  id             BIGSERIAL PRIMARY KEY,
+  user_id        INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  socket_id      VARCHAR(80) UNIQUE,
+  device_label   VARCHAR(120),
+  user_agent     TEXT,
+  focused        BOOLEAN DEFAULT FALSE,
+  viewing_session VARCHAR(120),
+  last_seen_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_devices_user_id ON user_devices(user_id);
+CREATE INDEX IF NOT EXISTS idx_user_devices_socket_id ON user_devices(socket_id);
+`,
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 16. USER_PREFERENCES — Bildirim tip tercihleri, sessiz saat, kişi mute (Faz 8)
+// ═══════════════════════════════════════════════════════════════════════════
+`
+ALTER TABLE user_preferences
+  ADD COLUMN IF NOT EXISTS notify_types JSONB DEFAULT '{
+    "message":      {"in_app": true,  "desktop": true,  "sound": true,  "push": true},
+    "ticket":       {"in_app": true,  "desktop": true,  "sound": true,  "push": true},
+    "connection":   {"in_app": true,  "desktop": true,  "sound": false, "push": true},
+    "webhook_error":{"in_app": true,  "desktop": false, "sound": false, "push": false}
+  }'::jsonb,
+  ADD COLUMN IF NOT EXISTS quiet_hours_start TIME,
+  ADD COLUMN IF NOT EXISTS quiet_hours_end   TIME,
+  ADD COLUMN IF NOT EXISTS muted_sessions    TEXT[] DEFAULT '{}';
+`,
+
 ];
 
 async function runMigrations() {

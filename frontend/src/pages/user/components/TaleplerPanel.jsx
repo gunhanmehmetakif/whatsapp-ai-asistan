@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { Plus, X, ChevronRight, AlertCircle, Clock, CheckCircle, Trash2, MessageSquare, Edit3 } from 'lucide-react';
 import api from '../../../config/api';
 import MobileMenuButton from '../../../components/MobileMenuButton';
+import { useSocket } from '../../../context/SocketContext';
 
 // ─── Yardımcılar ────────────────────────────────────────────────────────────
 
@@ -400,6 +401,7 @@ const TaleplerPanel = ({ people, onOpenChat }) => {
   const [selectedContact, setSelectedContact] = useState(null);
   const [showNewModal, setShowNewModal] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const { socket } = useSocket();
 
   const loadContacts = useCallback(async () => {
     setLoading(true);
@@ -414,6 +416,14 @@ const TaleplerPanel = ({ people, onOpenChat }) => {
   }, []);
 
   useEffect(() => { loadContacts(); }, [loadContacts]);
+
+  // Başka sekme/cihazdan ticket değişince listeyi yenile
+  useEffect(() => {
+    if (!socket) return;
+    const handler = () => loadContacts();
+    socket.on('ticket:changed', handler);
+    return () => socket.off('ticket:changed', handler);
+  }, [socket, loadContacts]);
 
   const handleCreated = () => loadContacts();
 

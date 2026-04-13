@@ -1,4 +1,4 @@
-import { ArrowLeft, Lock, MessageSquare, LogOut } from 'lucide-react';
+import { ArrowLeft, Lock, MessageSquare, LogOut, Bell } from 'lucide-react';
 
 const SettingCategory = ({ icon: Icon, title, subtitle, isSelected, onClick }) => {
   return (
@@ -21,6 +21,12 @@ const SettingCategory = ({ icon: Icon, title, subtitle, isSelected, onClick }) =
 
 const SettingsPanel = ({ setViewMode, selectedCategory, setSelectedCategory, user, onLogout }) => {
   const categories = [
+    {
+      id: 'notifications',
+      icon: Bell,
+      title: 'Bildirimler',
+      subtitle: 'Ses, masaüstü, sessiz saat',
+    },
     {
       id: 'chats',
       icon: MessageSquare,

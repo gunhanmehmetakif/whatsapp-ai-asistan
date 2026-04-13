@@ -1,82 +1,28 @@
-import { useEffect, useRef } from 'react';
+import { useRef } from 'react';
+import * as notificationManager from '../../../services/notificationManager';
 
-let permissionRequested = false;
-
+/**
+ * useNotifications — Ses + masaüstü bildirim yardımcıları.
+ *
+ * İzin isteği bu hook'ta YOK — notificationManager.ensurePermission()
+ * üzerinden AppShell tarafından bir kez yapılır (Faz 5).
+ *
+ * notificationAudioRef: UserDashboard'daki görünmez <audio> elemanıyla
+ * geriye dönük uyumluluk için korunuyor — asıl ses artık notificationManager
+ * üzerinden çalıyor (bir audio element, çift çalma yok).
+ */
 export const useNotifications = () => {
+  // Geriye dönük uyumluluk: UserDashboard hâlâ ref'i <audio> elemana bağlıyor.
+  // Ses notificationManager'dan çalındığı için bu element artık kullanılmıyor
+  // ama ref'i kaldırmak UserDashboard refactoru gerektirir — şimdilik bırakıyoruz.
   const notificationAudioRef = useRef(null);
 
-  useEffect(() => {
-    if (!permissionRequested && 'Notification' in window && Notification.permission === 'default') {
-      permissionRequested = true;
-      Notification.requestPermission();
-    }
-  }, []);
-
   const playNotificationSound = (volume = 70) => {
-    try {
-      if (notificationAudioRef.current) {
-        notificationAudioRef.current.volume = volume / 100;
-        notificationAudioRef.current.play().catch(() => {
-          // Fallback to Web Audio API if audio file fails
-          const audioContext = new (window.AudioContext || window.webkitAudioContext)();
-          const oscillator = audioContext.createOscillator();
-          const gainNode = audioContext.createGain();
-
-          oscillator.connect(gainNode);
-          gainNode.connect(audioContext.destination);
-
-          oscillator.frequency.value = 800;
-          oscillator.type = 'sine';
-
-          const adjustedVolume = (volume / 100) * 0.3; // Scale volume to reasonable level
-          gainNode.gain.setValueAtTime(adjustedVolume, audioContext.currentTime);
-          gainNode.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + 0.5);
-
-          oscillator.start(audioContext.currentTime);
-          oscillator.stop(audioContext.currentTime + 0.5);
-        });
-      }
-    } catch (err) {
-      console.log('Audio play error:', err);
-    }
+    notificationManager.playSound(volume);
   };
 
   const showDesktopNotification = (title, body, icon) => {
-    if (!('Notification' in window)) return;
-
-    if (Notification.permission === 'granted') {
-      try {
-        const uniqueTag = `chat-message-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-        
-        const notification = new Notification(title, {
-          body,
-          icon: icon || '/favicon-48x48.png',
-          badge: '/favicon-48x48.png',
-          tag: uniqueTag,
-          requireInteraction: !document.hidden,
-          silent: false,
-          renotify: true,
-        });
-
-        notification.onclick = () => {
-          window.focus();
-          notification.close();
-        };
-
-        const timeoutDuration = document.hidden ? 10000 : 5000;
-        setTimeout(() => {
-          try { notification.close(); } catch (e) {}
-        }, timeoutDuration);
-      } catch (error) {
-        console.error('Failed to create desktop notification:', error);
-      }
-    } else if (Notification.permission === 'default') {
-      Notification.requestPermission().then(permission => {
-        if (permission === 'granted') {
-          showDesktopNotification(title, body, icon);
-        }
-      });
-    }
+    notificationManager.showDesktop(title, body, icon);
   };
 
   return { notificationAudioRef, playNotificationSound, showDesktopNotification };

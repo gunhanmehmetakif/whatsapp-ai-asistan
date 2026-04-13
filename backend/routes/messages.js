@@ -431,6 +431,16 @@ router.post('/incoming', verifyWebhookKey, [
 
     const newMessage = chatResult.rows[0];
 
+    // Gelen mesajda (direction='in') people.unread_count artır (Migration 13+)
+    if (direction === 'in') {
+      try {
+        await pool.query(
+          `UPDATE "${kullancı_id}_people" SET unread_count = unread_count + 1 WHERE id = $1`,
+          [personId]
+        );
+      } catch { /* kolon yoksa sessizce geç */ }
+    }
+
     // Files tablosunda message_id güncelle
     if (fileId) {
       await pool.query(
@@ -479,6 +489,30 @@ router.post('/incoming', verifyWebhookKey, [
       }
     } catch (notifErr) {
       console.error('[Notification] Count emit error:', notifErr.message);
+    }
+
+    // DB bildirim kaydı oluştur (Faz 4 — NotificationService)
+    if (direction === 'in') {
+      try {
+        const ns = req.app.get('notifService');
+        if (ns) {
+          const title = `Yeni mesaj`;
+          const msgPreview = message_content
+            ? message_content.substring(0, 80) + (message_content.length > 80 ? '…' : '')
+            : message_type !== 'text' ? `[${message_type}]` : '';
+          await ns.create(kullancı_id, {
+            type: 'message',
+            severity: 'info',
+            title,
+            body: msgPreview || null,
+            metadata: { session_id, phone_number_id, message_id: newMessage.id, message_type },
+            actionUrl: `/chat/${session_id}`,
+            channels: ['in_app'],
+          });
+        }
+      } catch (nsErr) {
+        console.error('[NotificationService] Message notification error:', nsErr.message);
+      }
     }
     const room = io.sockets.adapter.rooms.get(`user_${kullancı_id}`);
     const isOnline = room && room.size > 0;
@@ -1062,12 +1096,7 @@ router.post('/new-chat', verifyToken, [
     // unread_count ve last_message_data ekle (people endpoint ile aynı format)
     const extraResult = await pool.query(
       `SELECT
-        COALESCE(
-          (SELECT COUNT(*) FROM "${userId}_chat" c
-           WHERE c.person_id = $1 AND c.direction = 'in'
-             AND (c.mesaj_durumu IS NULL OR c.mesaj_durumu != 'read')),
-          0
-        )::integer AS unread_count,
+        COALESCE(p.unread_count, 0)::integer AS unread_count,
         (SELECT json_build_object(
             'mesaj', c.mesaj,
             'direction', c.direction,
@@ -1077,7 +1106,8 @@ router.post('/new-chat', verifyToken, [
           FROM "${userId}_chat" c
           WHERE c.person_id = $1
           ORDER BY c.zaman DESC LIMIT 1
-        ) AS last_message_data`,
+        ) AS last_message_data
+       FROM "${userId}_people" p WHERE p.id = $1`,
       [person.id]
     );
 
@@ -1127,14 +1157,7 @@ router.get('/people', verifyToken, async (req, res) => {
         pn.name as phone_number_name,
         pn.phone as phone_number_phone,
         pn.connection_type as connection_type,
-        COALESCE(
-          (SELECT COUNT(*)
-           FROM "${userId}_chat" c
-           WHERE c.person_id = p.id
-             AND c.direction = 'in'
-             AND (c.mesaj_durumu IS NULL OR c.mesaj_durumu != 'read')),
-          0
-        )::integer as unread_count,
+        COALESCE(p.unread_count, 0)::integer as unread_count,
         (
           SELECT json_build_object(
             'mesaj', c.mesaj,
@@ -1929,32 +1952,50 @@ router.post('/mark-read/:session_id', verifyToken, async (req, res) => {
     const { valid, phoneNumberId: phone_number_id, error: pnError } = await validatePhoneNumberId(req.body.phone_number_id, userId);
     if (!valid) return res.status(400).json({ error: pnError });
 
-    // Gelen mesajları "read" olarak işaretle
+    // Gelen mesajları "read" olarak işaretle (NULL mesaj_durumu da dahil)
     const result = await pool.query(
       `UPDATE "${userId}_chat"
        SET mesaj_durumu = 'read'
        WHERE person_id = (SELECT id FROM "${userId}_people" WHERE session_id = $1 AND phone_number_id = $2)
-         AND direction = 'in' AND mesaj_durumu != 'read'
+         AND direction = 'in'
+         AND (mesaj_durumu IS NULL OR mesaj_durumu != 'read')
        RETURNING *`,
       [session_id, phone_number_id]
     );
 
+    // people.unread_count sıfırla (Migration 13+)
+    pool.query(
+      `UPDATE "${userId}_people" SET unread_count = 0
+       WHERE session_id = $1 AND phone_number_id = $2 AND unread_count > 0`,
+      [session_id, phone_number_id]
+    ).catch(() => {}); // kolon yoksa sessizce geç
+
+    // Güncel sayıları hesapla (HTTP yanıtına ve socket'e aynı anda gönder)
+    let counts = null;
+    try {
+      const getNotificationCounts = req.app.get('getNotificationCounts');
+      if (getNotificationCounts) {
+        counts = await getNotificationCounts(userId);
+      }
+    } catch (notifErr) {
+      console.error('[Notification] Mark-read count error:', notifErr.message);
+    }
+
     res.json({
       success: true,
       message: 'Sohbet okundu olarak işaretlendi',
-      updated_count: result.rowCount
+      updated_count: result.rowCount,
+      counts,
     });
 
-    // Bildirim sayacını güncelle ve socket ile yayınla (response sonrası, async)
+    // Socket ile de yayınla (diğer sekmeler / cihazlar için)
     try {
       const io = req.app.get('io');
-      const getNotificationCounts = req.app.get('getNotificationCounts');
-      if (io && getNotificationCounts) {
-        const counts = await getNotificationCounts(userId);
+      if (io && counts) {
         io.to(`user_${userId}`).emit('notification:count', counts);
       }
-    } catch (notifErr) {
-      console.error('[Notification] Mark-read count emit error:', notifErr.message);
+    } catch (emitErr) {
+      console.error('[Notification] Mark-read count emit error:', emitErr.message);
     }
 
   } catch (error) {
@@ -2503,12 +2544,51 @@ router.post('/connection-update', verifyWebhookKey, async (req, res) => {
     );
 
     const io = req.app.get('io');
-    io.to(`user_${user_id}`).emit('phone_connection_update', {
+    const eventData = {
       phone_number_id,
       connection_status: status,
       connection_status_reason: statusReason || null,
       connection_status_at: new Date().toISOString(),
-    });
+    };
+    io.to(`user_${user_id}`).emit('phone_connection_update', eventData);
+
+    // Hat kopma / kurulma bildirimi (Faz 4)
+    try {
+      const ns = req.app.get('notifService');
+      if (ns && status !== 'connecting' && status !== 'unknown') {
+        // Hat adını al
+        const pnRow = await pool.query('SELECT name FROM phone_numbers WHERE id = $1', [phone_number_id]);
+        const phoneName = pnRow.rows[0]?.name || `Hat #${phone_number_id}`;
+
+        if (status === 'open') {
+          await ns.create(user_id, {
+            type: 'connection_restored',
+            severity: 'info',
+            title: `"${phoneName}" hattı bağlandı`,
+            metadata: { phone_number_id },
+            actionUrl: '/phones',
+            channels: ['in_app'],
+          });
+        } else {
+          const reasonCode = Number(statusReason);
+          const reason = reasonCode === 401 ? 'Cihaz kaldırıldı'
+            : reasonCode === 408 ? 'Zaman aşımı'
+            : status === 'refused' ? 'QR süresi doldu'
+            : 'Bağlantı kesildi';
+          await ns.create(user_id, {
+            type: 'connection_lost',
+            severity: 'error',
+            title: `"${phoneName}" hattı bağlantısı kesildi`,
+            body: reason,
+            metadata: { phone_number_id, reason: statusReason },
+            actionUrl: '/phones',
+            channels: ['in_app'],
+          });
+        }
+      }
+    } catch (nsErr) {
+      console.error('[NotificationService] Connection notification error:', nsErr.message);
+    }
 
     res.json({ success: true });
   } catch (error) {

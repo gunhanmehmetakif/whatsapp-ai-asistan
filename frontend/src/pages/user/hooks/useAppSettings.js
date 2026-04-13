@@ -16,23 +16,36 @@ import api from '../../../config/api';
  * Öncelik: Database > LocalStorage > Default
  */
 
+const DEFAULT_NOTIFY_TYPES = {
+  message:       { in_app: true,  desktop: true,  sound: true,  push: true  },
+  ticket:        { in_app: true,  desktop: true,  sound: true,  push: true  },
+  connection:    { in_app: true,  desktop: true,  sound: false, push: true  },
+  webhook_error: { in_app: true,  desktop: false, sound: false, push: false },
+};
+
 const DEFAULT_SETTINGS = {
   // Görünüm
   theme: 'light', // light, dark, system
   fontSize: 100, // 70-150
-  
+
   // Dil
   language: 'tr', // tr, en, de
-  
+
   // Ses
   soundEnabled: true,
   soundVolume: 70, // 0-100
-  
-  // Bildirimler
+
+  // Bildirimler — genel
   notificationsEnabled: true,
   desktopNotifications: true,
   emailNotifications: false,
-  
+
+  // Bildirimler — tip bazlı (Faz 8)
+  notifyTypes: DEFAULT_NOTIFY_TYPES,
+  quietHoursStart: null, // örn. '22:00'
+  quietHoursEnd: null,   // örn. '08:00'
+  mutedSessions: [],     // session_id listesi
+
   // Mesajlaşma
   enterToSend: true,
   muteArchivedChats: true,
@@ -87,6 +100,10 @@ export const useAppSettings = (user) => {
           notificationsEnabled: prefs.notifications_enabled,
           desktopNotifications: prefs.desktop_notifications,
           emailNotifications: prefs.email_notifications,
+          notifyTypes: prefs.notify_types ?? DEFAULT_NOTIFY_TYPES,
+          quietHoursStart: prefs.quiet_hours_start ?? null,
+          quietHoursEnd: prefs.quiet_hours_end ?? null,
+          mutedSessions: prefs.muted_sessions ?? [],
           enterToSend: prefs.enter_to_send,
           muteArchivedChats: prefs.mute_archived_chats,
         };
@@ -111,6 +128,10 @@ export const useAppSettings = (user) => {
         notifications_enabled: newSettings.notificationsEnabled,
         desktop_notifications: newSettings.desktopNotifications,
         email_notifications: newSettings.emailNotifications,
+        notify_types: newSettings.notifyTypes,
+        quiet_hours_start: newSettings.quietHoursStart,
+        quiet_hours_end: newSettings.quietHoursEnd,
+        muted_sessions: newSettings.mutedSessions,
         enter_to_send: newSettings.enterToSend,
         mute_archived_chats: newSettings.muteArchivedChats,
       });
@@ -361,6 +382,52 @@ export const useAppSettings = (user) => {
     }
   };
 
+  // Bildirim tip kanallarını güncelle (Faz 8)
+  const setNotifyTypes = async (notifyTypes) => {
+    try {
+      const newSettings = { ...settings, notifyTypes };
+      setSettings(newSettings);
+      if (user) await saveDatabaseSettings(newSettings);
+      else saveLocalSettings(newSettings);
+      return true;
+    } catch {
+      setError('Bildirim tercihleri kaydedilemedi');
+      return false;
+    }
+  };
+
+  // Sessiz saat ayarla (Faz 8)
+  const setQuietHours = async (start, end) => {
+    try {
+      const newSettings = { ...settings, quietHoursStart: start || null, quietHoursEnd: end || null };
+      setSettings(newSettings);
+      if (user) await saveDatabaseSettings(newSettings);
+      else saveLocalSettings(newSettings);
+      return true;
+    } catch {
+      setError('Sessiz saat kaydedilemedi');
+      return false;
+    }
+  };
+
+  // Kişi mute/unmute (Faz 8)
+  const muteSession = async (sessionId) => {
+    if (!sessionId || settings.mutedSessions.includes(sessionId)) return true;
+    const newSettings = { ...settings, mutedSessions: [...settings.mutedSessions, sessionId] };
+    setSettings(newSettings);
+    if (user) await saveDatabaseSettings(newSettings).catch(() => {});
+    else saveLocalSettings(newSettings);
+    return true;
+  };
+
+  const unmuteSession = async (sessionId) => {
+    const newSettings = { ...settings, mutedSessions: settings.mutedSessions.filter(s => s !== sessionId) };
+    setSettings(newSettings);
+    if (user) await saveDatabaseSettings(newSettings).catch(() => {});
+    else saveLocalSettings(newSettings);
+    return true;
+  };
+
   // Arşiv sessiz modunu değiştir
   const setMuteArchivedChats = async (muteArchivedChats) => {
     try {
@@ -409,7 +476,7 @@ export const useAppSettings = (user) => {
     settings,
     loading,
     error,
-    
+
     // Setters
     setTheme,
     setFontSize,
@@ -419,6 +486,10 @@ export const useAppSettings = (user) => {
     setNotificationsEnabled,
     setDesktopNotifications,
     setEmailNotifications,
+    setNotifyTypes,
+    setQuietHours,
+    muteSession,
+    unmuteSession,
     setEnterToSend,
     setMuteArchivedChats,
     resetSettings,

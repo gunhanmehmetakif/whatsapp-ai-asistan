@@ -21,6 +21,13 @@ async function notifyCount(app, userId) {
   }
 }
 
+function emitTicketChanged(app, userId, ticket, action = 'updated') {
+  const io = app.get('io');
+  if (io) {
+    io.to(`user_${userId}`).emit('ticket:changed', { action, ticket });
+  }
+}
+
 // ═══════════════════════════════════════════════════════════════════════════
 // JWT KORUMALI ENDPOINT'LER
 // ═══════════════════════════════════════════════════════════════════════════
@@ -116,8 +123,10 @@ router.post('/',
          VALUES ($1, $2, $3, $4) RETURNING *`,
         [phone.trim(), description.trim(), phone_number_id || null, notes?.trim() || null]
       );
+      const created = addLabel(result.rows[0]);
       await notifyCount(req.app, userId);
-      res.status(201).json(addLabel(result.rows[0]));
+      emitTicketChanged(req.app, userId, created, 'created');
+      res.status(201).json(created);
     } catch (err) {
       console.error('[Tickets] Create error:', err.message);
       res.status(500).json({ error: 'Talep oluşturulamadı' });
@@ -166,8 +175,10 @@ router.put('/:id/status',
       const result = await pool.query(sql, params);
       if (!result.rows.length) return res.status(404).json({ error: 'Talep bulunamadı' });
 
+      const updated = addLabel(result.rows[0]);
       await notifyCount(req.app, userId);
-      res.json(addLabel(result.rows[0]));
+      emitTicketChanged(req.app, userId, updated, 'updated');
+      res.json(updated);
     } catch (err) {
       console.error('[Tickets] Status update error:', err.message);
       res.status(500).json({ error: 'Durum güncellenemedi' });
@@ -197,7 +208,9 @@ router.put('/:id/notes',
         [notes || null, ticketId]
       );
       if (!result.rows.length) return res.status(404).json({ error: 'Talep bulunamadı' });
-      res.json(addLabel(result.rows[0]));
+      const updated = addLabel(result.rows[0]);
+      emitTicketChanged(req.app, userId, updated, 'updated');
+      res.json(updated);
     } catch (err) {
       console.error('[Tickets] Notes update error:', err.message);
       res.status(500).json({ error: 'Not güncellenemedi' });
@@ -223,6 +236,7 @@ router.delete('/:id',
       );
       if (!result.rows.length) return res.status(404).json({ error: 'Talep bulunamadı' });
       await notifyCount(req.app, userId);
+      emitTicketChanged(req.app, userId, { id: ticketId }, 'deleted');
       res.json({ success: true });
     } catch (err) {
       console.error('[Tickets] Delete error:', err.message);
@@ -283,7 +297,9 @@ router.post('/incoming',
         [phone.trim(), description.trim(), phoneNumberId, notes?.trim() || null]
       );
 
+      const incomingTicket = addLabel(result.rows[0]);
       await notifyCount(req.app, userId);
+      emitTicketChanged(req.app, userId, incomingTicket, 'created');
       res.status(201).json({ success: true, ticket: result.rows[0] });
     } catch (err) {
       console.error('[Tickets] Incoming error:', err.message);

@@ -4,12 +4,14 @@ const webPush = require('web-push');
 const pool = require('../config/database');
 const { verifyToken } = require('../middleware/auth');
 
-// VAPID konfigürasyonu
-webPush.setVapidDetails(
-  `mailto:${process.env.VAPID_EMAIL || 'admin@sohbet.example.com'}`,
-  process.env.VAPID_PUBLIC_KEY,
-  process.env.VAPID_PRIVATE_KEY
-);
+// VAPID konfigürasyonu — anahtarlar yoksa push devre dışı (hata fırlatma)
+if (process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY) {
+  webPush.setVapidDetails(
+    `mailto:${process.env.VAPID_EMAIL || 'admin@sohbet.example.com'}`,
+    process.env.VAPID_PUBLIC_KEY,
+    process.env.VAPID_PRIVATE_KEY
+  );
+}
 
 /**
  * GET /api/push/vapid-public-key

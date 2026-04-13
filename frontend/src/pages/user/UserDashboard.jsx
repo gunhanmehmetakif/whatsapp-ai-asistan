@@ -38,7 +38,7 @@ import FloatingNotifications from '../../components/FloatingNotifications';
 const UserDashboard = () => {
   const { user, logout, isFirstLogin, modules, isAdmin } = useAuth();
   const hasTickets = isAdmin || modules.includes('tickets');
-  const { socket, connected, notificationCounts, addNotification, makeNotification } = useSocket();
+  const { socket, connected, notificationCounts, setNotificationCounts, refreshNotificationCounts, addNotification, makeNotification } = useSocket();
   // Kısa ömürlü media token — dosya URL'leri için (5dk, ana token URL'de taşınmaz)
   const mediaToken = useMediaToken();
 
@@ -655,7 +655,14 @@ const UserDashboard = () => {
     setReplyingTo(null);
     // Okunmamış mesajları "okundu" işaretle → badge güncellenir
     if (person.unread_count > 0) {
-      api.post(`/messages/mark-read/${person.session_id}`, { phone_number_id: person.phone_number_id }).catch(() => {});
+      api.post(`/messages/mark-read/${person.session_id}`, { phone_number_id: person.phone_number_id })
+        .then(res => {
+          // HTTP yanıtında güncel sayılar varsa doğrudan uygula (socket gecikmesini beklemeden)
+          if (res.data?.counts) {
+            setNotificationCounts(res.data.counts);
+          }
+        })
+        .catch(() => {});
     }
     // Mobilede chat ekranına geç
     if (window.innerWidth < 768) {
@@ -665,6 +672,8 @@ const UserDashboard = () => {
 
   const handleMobileBack = () => {
     setMobileView('list');
+    // Sohbetten çıkınca badge sayısını yenile (mark-read etkinliğini garantile)
+    refreshNotificationCounts();
   };
 
   const handleNewChatSuccess = (person) => {
@@ -1024,9 +1033,12 @@ const UserDashboard = () => {
       return timeB - timeA;
     });
 
-  const archivedUnreadCount = people
+  // Arşivli okunmamış: backend değeri varsa onu kullan (daha güvenilir),
+  // yoksa bellekteki people listesinden hesapla (optimistik fallback)
+  const archivedUnreadMemory = people
     .filter(p => p.is_archived && p.unread_count > 0)
     .reduce((total, p) => total + Number(p.unread_count || 0), 0);
+  const archivedUnreadCount = notificationCounts.archived_unread ?? archivedUnreadMemory;
 
   // Confirm dialog handlers
   const confirmBlockPerson = async () => {
@@ -1217,6 +1229,8 @@ const UserDashboard = () => {
                   isMobile={isMobile}
                   appSettings={appSettings.settings}
                   onMuteArchivedChange={appSettings.setMuteArchivedChats}
+                  onNotifyTypesChange={appSettings.setNotifyTypes}
+                  onQuietHoursChange={appSettings.setQuietHours}
                   people={people}
                   onShowBlockedList={() => setShowBlockedList(true)}
                 />
@@ -1580,12 +1594,6 @@ const UserDashboard = () => {
 
       {/* Toast */}
       <ToastNotification toast={toast} />
-
-      {/* Notification Sound */}
-      <audio ref={notificationAudioRef} preload="auto">
-        <source src="https://assets.mixkit.co/active_storage/sfx/2354/2354-preview.mp3" type="audio/mpeg" />
-        <source src="https://notificationsounds.com/storage/sounds/file-sounds-1150-pristine.mp3" type="audio/mpeg" />
-      </audio>
 
       {/* Mobil Alt Navigasyon — sadece mobilde ve chat ekranında değilken göster */}
       {mobileView !== 'chat' && (
