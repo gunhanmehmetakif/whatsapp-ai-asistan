@@ -161,17 +161,22 @@ const FloatingNotifications = ({ onNavigateToChat, onNavigateToPhones, onNavigat
   const handleNotifClick = (notif) => {
     markRead(notif.id);
     setOpen(false);
+    // DB bildirimleri metadata altında, local bildirimler doğrudan property olarak saklar
+    const meta = notif.metadata || {};
     switch (notif.type) {
-      case 'message':
-        if (notif.sessionId && onNavigateToChat)
-          onNavigateToChat(notif.sessionId, notif.phoneNumberId);
+      case 'message': {
+        const sessId = notif.sessionId || meta.sessionId;
+        const phoneId = notif.phoneNumberId || meta.phoneNumberId || meta.phone_number_id;
+        if (sessId && onNavigateToChat)
+          onNavigateToChat(sessId, phoneId);
         break;
+      }
       case 'connection_lost':
       case 'connection_restored':
         if (onNavigateToPhones) onNavigateToPhones();
         break;
       case 'ticket':
-        if (onNavigateToTicket) onNavigateToTicket(notif.ticketId);
+        if (onNavigateToTicket) onNavigateToTicket(notif.ticketId || meta.ticketId);
         break;
       default: break;
     }

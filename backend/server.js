@@ -433,7 +433,10 @@ io.on('connection', (socket) => {
 
   socket.on('disconnect', () => {
     console.log(`❌ User disconnected: ${socket.userNumber} (ID: ${socket.userId})`);
-    connectedUsers.delete(socket.userId);
+    // Sadece BU socket hala kayıtlı olan ise sil (çoklu bağlantı durumunda stale silme koruması)
+    if (connectedUsers.get(socket.userId) === socket.id) {
+      connectedUsers.delete(socket.userId);
+    }
     // Cihaz kaydını temizle
     pool.query('DELETE FROM user_devices WHERE socket_id = $1', [socket.id]).catch(() => {});
   });

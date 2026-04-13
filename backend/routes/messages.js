@@ -2530,7 +2530,7 @@ router.get('/phone-numbers', verifyToken, async (req, res) => {
  */
 router.post('/connection-update', verifyWebhookKey, async (req, res) => {
   const { state, statusReason } = req.body;
-  const { phone_number_id, user_id } = req.webhookUser;
+  const { phone_number_id, id: user_id } = req.webhookUser;
 
   const validStates = ['open', 'connecting', 'refused', 'close'];
   const status = validStates.includes(state) ? state : 'unknown';

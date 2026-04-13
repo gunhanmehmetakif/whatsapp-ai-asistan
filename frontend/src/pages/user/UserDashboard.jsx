@@ -534,31 +534,10 @@ const UserDashboard = () => {
     });
 
     // Hat bağlantı durumu güncellemesi (Evolution API → n8n → backend → socket)
+    // Not: Bildirim oluşturma backend NotificationService tarafından yapılır (notification:new event)
+    // Burada sadece phoneNumbers state güncellenir — duplicate bildirim önlenir.
     socket.on('phone_connection_update', (data) => {
       const { phone_number_id, connection_status, connection_status_reason, connection_status_at } = data;
-      // Önceki durumu closure'dan oku (phoneNumbers socket effect dependency'de)
-      const phone = phoneNumbers.find(p => p.id === phone_number_id);
-      const prevStatus = phone?.connection_status;
-      // Bağlantı koptu bildirimi
-      if (phone && connection_status !== 'open' && connection_status !== 'connecting' && prevStatus === 'open') {
-        addNotification(makeNotification(
-          'connection_lost',
-          `"${phone.name}" hattı bağlantısı kesildi`,
-          connection_status_reason === '401' ? 'Cihaz kaldırıldı' :
-          connection_status_reason === '408' ? 'Zaman aşımı' :
-          connection_status === 'refused' ? 'QR süresi doldu' : 'Bağlantı kesildi',
-          { phoneNumberId: phone_number_id }
-        ));
-      }
-      // Bağlantı kuruldu bildirimi
-      if (phone && connection_status === 'open' && prevStatus !== 'open' && prevStatus !== undefined) {
-        addNotification(makeNotification(
-          'connection_restored',
-          `"${phone.name}" hattı bağlandı`,
-          'Mesaj göndermeye hazır',
-          { phoneNumberId: phone_number_id }
-        ));
-      }
       setPhoneNumbers(prev => prev.map(p =>
         p.id === phone_number_id
           ? { ...p, connection_status, connection_status_reason, connection_status_at }

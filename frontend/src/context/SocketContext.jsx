@@ -62,7 +62,11 @@ export const SocketProvider = ({ children }) => {
 
   const markRead = useCallback((id) => {
     setNotifications(prev => prev.map(n => n.id === id ? { ...n, read: true } : n));
-    api.post('/notifications/read', { ids: [id] }).catch(() => {});
+    // Sadece DB'deki bildirimleri API'ye gönder (local UUID'ler bigint cast başarısız olur)
+    const isDbId = typeof id === 'number' || /^\d+$/.test(String(id));
+    if (isDbId) {
+      api.post('/notifications/read', { ids: [id] }).catch(() => {});
+    }
     // Faz 9: diğer sekmelere bildir
     bc.broadcast('read', { ids: [id] });
   }, []);
