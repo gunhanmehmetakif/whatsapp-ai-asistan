@@ -208,6 +208,9 @@ app.set('getNotificationCounts', getNotificationCounts);
 // io'yu route'lardan erişilebilir yap (tickets socket bildirimleri için)
 app.set('io', io);
 
+// Socket bağlantı takibi — NotificationService'den önce tanımlanmalı (TDZ)
+const connectedUsers = new Map(); // userId -> socketId mapping
+
 // NotificationService singleton — io + connectedUsers enjekte edilerek başlatılır
 const notifService = NotificationService.init(io, connectedUsers);
 app.set('notifService', notifService);
@@ -363,7 +366,6 @@ app.post('/api/notifications/dismiss-all', verifyToken, async (req, res) => {
 });
 
 // Socket.IO bağlantı yönetimi
-const connectedUsers = new Map(); // userId -> socketId mapping
 
 io.use((socket, next) => {
   try {
