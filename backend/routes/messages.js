@@ -164,6 +164,22 @@ const validatePhoneNumberId = async (rawValue, userId) => {
   return { valid: true, phoneNumberId: parsed, error: null };
 };
 
+// Pasif hatlar dahil sahiplik kontrolü (silme işlemleri için)
+const validatePhoneNumberIdAllowInactive = async (rawValue, userId) => {
+  const parsed = parseInt(rawValue, 10);
+  if (!parsed || isNaN(parsed)) {
+    return { valid: false, phoneNumberId: null, error: 'phone_number_id gerekli ve geçerli bir tam sayı olmalı' };
+  }
+  const check = await pool.query(
+    'SELECT id FROM phone_numbers WHERE id = $1 AND user_id = $2',
+    [parsed, userId]
+  );
+  if (check.rows.length === 0) {
+    return { valid: false, phoneNumberId: null, error: 'Bu hat size ait değil' };
+  }
+  return { valid: true, phoneNumberId: parsed, error: null };
+};
+
 // Multer yapılandırması — Tamamen R2, disk kullanılmıyor
 const multerStorage = multer.memoryStorage();
 
@@ -2110,7 +2126,7 @@ router.delete('/chat/:session_id', verifyToken, async (req, res) => {
   const { session_id } = req.params;
 
   try {
-    const { valid, phoneNumberId: phone_number_id, error: pnError } = await validatePhoneNumberId(req.query.phone_number_id, userId);
+    const { valid, phoneNumberId: phone_number_id, error: pnError } = await validatePhoneNumberIdAllowInactive(req.query.phone_number_id, userId);
     if (!valid) return res.status(400).json({ error: pnError });
 
     // Kişi ID'sini al
@@ -2232,7 +2248,7 @@ router.delete('/clear/:session_id', verifyToken, async (req, res) => {
   const { session_id } = req.params;
 
   try {
-    const { valid, phoneNumberId: phone_number_id, error: pnError } = await validatePhoneNumberId(req.query.phone_number_id, userId);
+    const { valid, phoneNumberId: phone_number_id, error: pnError } = await validatePhoneNumberIdAllowInactive(req.query.phone_number_id, userId);
     if (!valid) return res.status(400).json({ error: pnError });
 
     // Kişi ID'sini al

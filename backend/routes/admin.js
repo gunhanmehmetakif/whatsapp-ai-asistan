@@ -841,14 +841,14 @@ router.put('/phone-numbers/:phoneId', verifyToken, isAdmin, [
   }
 });
 
-// Numara sil (soft-delete)
+// Numara sil (hard delete + cascade)
 router.delete('/phone-numbers/:phoneId', verifyToken, isAdmin, async (req, res) => {
   try {
     const { phoneId } = req.params;
 
     // Numara var mı kontrol et
     const phoneCheck = await pool.query(
-      'SELECT id, user_id, is_active FROM phone_numbers WHERE id = $1',
+      'SELECT id, user_id FROM phone_numbers WHERE id = $1',
       [phoneId]
     );
     if (phoneCheck.rows.length === 0) {
@@ -857,16 +857,82 @@ router.delete('/phone-numbers/:phoneId', verifyToken, isAdmin, async (req, res) 
 
     const userId = phoneCheck.rows[0].user_id;
 
-    // Soft delete
-    await pool.query(
-      'UPDATE phone_numbers SET is_active = false, updated_at = CURRENT_TIMESTAMP WHERE id = $1',
-      [phoneId]
+    // Kullanıcıya ait tablolar var mı kontrol et (admin kullanıcılarda yoktur)
+    const tableCheck = await pool.query(
+      `SELECT to_regclass('"${userId}_people"') as tbl`
     );
 
-    res.json({ success: true, message: 'Numara devre dışı bırakıldı' });
+    let deletedPeople = 0;
+    let deletedMessages = 0;
+    let deletedFiles = 0;
+
+    if (tableCheck.rows[0].tbl) {
+      // Bu hatta ait kişileri bul
+      const peopleResult = await pool.query(
+        `SELECT id FROM "${userId}_people" WHERE phone_number_id = $1`,
+        [phoneId]
+      );
+      const personIds = peopleResult.rows.map(r => r.id);
+      deletedPeople = personIds.length;
+
+      if (personIds.length > 0) {
+        // R2 dosyalarını bul ve sil
+        const filesResult = await pool.query(
+          `SELECT f.file_id, f.storage_path
+           FROM "${userId}_files" f
+           JOIN "${userId}_chat" c ON c.file_id = f.file_id
+           WHERE c.person_id = ANY($1)`,
+          [personIds]
+        );
+        for (const file of filesResult.rows) {
+          try {
+            await deleteObject(file.storage_path.replace(/\\/g, '/'));
+            deletedFiles++;
+          } catch (e) {
+            console.warn('Dosya silinemedi (devam ediliyor):', file.storage_path, e.message);
+          }
+        }
+
+        // Files tablosundan sil
+        await pool.query(
+          `DELETE FROM "${userId}_files"
+           WHERE file_id IN (
+             SELECT f.file_id FROM "${userId}_files" f
+             JOIN "${userId}_chat" c ON c.file_id = f.file_id
+             WHERE c.person_id = ANY($1)
+           )`,
+          [personIds]
+        );
+
+        // Mesajları sil
+        const deletedMsgResult = await pool.query(
+          `DELETE FROM "${userId}_chat" WHERE person_id = ANY($1)`,
+          [personIds]
+        );
+        deletedMessages = deletedMsgResult.rowCount;
+
+        // Kişileri sil
+        await pool.query(
+          `DELETE FROM "${userId}_people" WHERE phone_number_id = $1`,
+          [phoneId]
+        );
+      }
+    }
+
+    // Hard delete
+    await pool.query('DELETE FROM phone_numbers WHERE id = $1', [phoneId]);
+
+    res.json({
+      success: true,
+      message: 'Hat ve ilgili tüm veriler silindi',
+      deleted_people: deletedPeople,
+      deleted_messages: deletedMessages,
+      deleted_files: deletedFiles
+    });
 
     await logFromRequest(req, ACTIONS.USER_UPDATED, 'phone_number', String(phoneId), {
-      action: 'phone_number_deactivated', user_id: userId
+      action: 'phone_number_deleted', user_id: userId,
+      deleted_people: deletedPeople, deleted_messages: deletedMessages
     });
 
   } catch (error) {
