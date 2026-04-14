@@ -55,7 +55,13 @@ const AppShell = ({ children }) => {
   return (
     <MobileNavProvider>
       {/* Global hat bağlantı banner — tüm sayfalarda sabit, kapatılamaz */}
-      <ConnectionBanner />
+      <ConnectionBanner onNavigateToPhones={() => {
+        if (location.pathname === '/m/chat') {
+          window.dispatchEvent(new CustomEvent('navigate:view-mode', { detail: { mode: 'phones' } }));
+        } else {
+          navigate('/m/chat', { state: { viewMode: 'phones' } });
+        }
+      }} />
       <div className={`flex w-screen overflow-hidden bg-gray-100 dark:bg-[#0b141a] ${hasBanner ? 'h-[calc(100vh-44px)] mt-[44px]' : 'h-screen'}`}>
         <Navbar />
         <main className="flex-1 min-w-0 min-h-0 overflow-hidden">

@@ -121,6 +121,11 @@ export const SocketProvider = ({ children }) => {
       setConnected(true);
       authRetryRef.current = 0;
       newSocket.emit('device:focus', { focused: !document.hidden, viewingSession: null });
+      // Bağlantı (yeniden) kurulunca hat durumlarını DB'den senkronize et;
+      // socket kopukken olan durum değişikliklerinin ekrana yansıması için gerekli.
+      api.get('/messages/phone-numbers')
+        .then(res => setPhoneNumbers(res.data?.data || res.data || []))
+        .catch(() => {});
     });
 
     newSocket.on('disconnect', () => {
