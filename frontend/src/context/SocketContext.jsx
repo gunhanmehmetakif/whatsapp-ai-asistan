@@ -174,10 +174,11 @@ export const SocketProvider = ({ children }) => {
     // Hat bağlantı durumu güncellemesi
     newSocket.on('phone_connection_update', (data) => {
       const { phone_number_id, connection_status, connection_status_reason, connection_status_at } = data;
+      const id = Number(phone_number_id); // tip güvenliği: socket üzerinden string gelebilir
       setPhoneNumbers(prev => {
-        if (!prev.some(p => p.id === phone_number_id)) return prev;
+        if (!prev.some(p => p.id === id)) return prev;
         return prev.map(p =>
-          p.id === phone_number_id
+          p.id === id
             ? { ...p, connection_status, connection_status_reason, connection_status_at }
             : p
         );

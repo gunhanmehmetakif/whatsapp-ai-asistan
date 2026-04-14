@@ -571,22 +571,26 @@ const UserDashboard = () => {
 
     // Hat bağlantı durumu güncellemesi (Evolution API → n8n → backend → socket)
     // Not: Bildirim oluşturma backend NotificationService tarafından yapılır (notification:new event)
-    // Burada sadece phoneNumbers state güncellenir — duplicate bildirim önlenir.
-    socket.on('phone_connection_update', (data) => {
+    // Burada sadece yerel phoneNumbers state güncellenir — duplicate bildirim önlenir.
+    // ÖNEMLI: off() çağrısında handler referansı verilmeli; aksi hâlde SocketContext'in
+    //          phone_connection_update listener'ı da silinir ve ConnectionBanner güncellenmez.
+    const onPhoneConnectionUpdate = (data) => {
       const { phone_number_id, connection_status, connection_status_reason, connection_status_at } = data;
+      const id = Number(phone_number_id);
       setPhoneNumbers(prev => prev.map(p =>
-        p.id === phone_number_id
+        p.id === id
           ? { ...p, connection_status, connection_status_reason, connection_status_at }
           : p
       ));
-    });
+    };
+    socket.on('phone_connection_update', onPhoneConnectionUpdate);
 
     return () => {
       socket.off('new_message');
       socket.off('message_sent');
       socket.off('message_status_updated');
       socket.off('reaction_update');
-      socket.off('phone_connection_update');
+      socket.off('phone_connection_update', onPhoneConnectionUpdate); // sadece bu handler kaldırılır
     };
   }, [socket, selectedSession, people, phoneNumbers, appPreferences]);
 

@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { ArrowLeft, RefreshCw, X, Wifi } from 'lucide-react';
 import api from '../../../config/api';
+import { useSocket } from '../../../context/SocketContext';
 
 // ─── Durum yardımcıları ───────────────────────────────────────────────────
 
@@ -39,8 +40,47 @@ function formatRelativeTime(isoString) {
 }
 
 // ─── QR Modal ────────────────────────────────────────────────────────────
+// - Bağlantı kurulunca otomatik kapanır (socket event izlenir)
+// - 45 saniyede bir QR otomatik yenilenir
+// - Yenileme sırasında mevcut QR blur gösterilir
+// - Manuel "QR Yenile" butonu
 
-function QrModal({ qr, phoneName, onClose }) {
+function QrModal({ phoneId, phoneName, initialQr, onClose }) {
+  const [qr, setQr] = useState(initialQr);
+  const [refreshing, setRefreshing] = useState(false);
+  const { disconnectedPhones } = useSocket();
+  const hasSeenDisconnectedRef = useRef(false);
+
+  // Bağlantı geçişini izle: kopuk → bağlı olunca kapat
+  useEffect(() => {
+    const isDisconnected = disconnectedPhones.some(p => p.id === phoneId);
+    if (isDisconnected) {
+      hasSeenDisconnectedRef.current = true;
+    } else if (hasSeenDisconnectedRef.current) {
+      // Hat bağlandı → modalı kapat
+      onClose();
+    }
+  }, [disconnectedPhones, phoneId, onClose]);
+
+  const doRefresh = useCallback(async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      const res = await api.post(`/messages/phone-numbers/${phoneId}/reconnect`);
+      if (res.data?.qr) setQr(res.data.qr);
+    } catch {
+      // sessiz hata — mevcut QR devam eder
+    } finally {
+      setRefreshing(false);
+    }
+  }, [phoneId, refreshing]);
+
+  // 45 saniyede bir otomatik yenile
+  useEffect(() => {
+    const timer = setInterval(doRefresh, 45000);
+    return () => clearInterval(timer);
+  }, [doRefresh]);
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
       <div className="bg-white dark:bg-d-panel rounded-2xl shadow-2xl p-6 w-80 flex flex-col items-center gap-4">
@@ -56,20 +96,38 @@ function QrModal({ qr, phoneName, onClose }) {
         <p className="text-sm text-gray-500 dark:text-d-muted text-center">
           WhatsApp'ta <strong>Bağlı Cihazlar</strong> → <strong>Cihaz Ekle</strong> ile QR kodu tarayın
         </p>
-        <img
-          src={qr}
-          alt="QR Kod"
-          className="w-56 h-56 rounded-xl border border-gray-200 dark:border-d-border"
-        />
+        {/* QR görüntüsü — yenileme sırasında blur */}
+        <div className="relative">
+          <img
+            src={qr}
+            alt="QR Kod"
+            className={`w-56 h-56 rounded-xl border border-gray-200 dark:border-d-border transition-all duration-300 ${refreshing ? 'blur-sm opacity-50' : ''}`}
+          />
+          {refreshing && (
+            <div className="absolute inset-0 flex items-center justify-center">
+              <RefreshCw className="w-8 h-8 text-gray-600 dark:text-d-muted animate-spin" />
+            </div>
+          )}
+        </div>
         <p className="text-xs text-gray-400 dark:text-d-muted text-center">
-          QR kodu taradıktan sonra bağlantı otomatik güncellenir
+          QR kodu 45 saniyede bir yenilenir • Bağlanınca otomatik kapanır
         </p>
-        <button
-          onClick={onClose}
-          className="w-full py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium transition-colors"
-        >
-          Tamam
-        </button>
+        <div className="flex gap-2 w-full">
+          <button
+            onClick={doRefresh}
+            disabled={refreshing}
+            className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-xl border border-gray-200 dark:border-d-border hover:bg-gray-50 dark:hover:bg-white/5 text-gray-600 dark:text-d-muted text-sm font-medium transition-colors disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            QR Yenile
+          </button>
+          <button
+            onClick={onClose}
+            className="flex-1 py-2 rounded-xl bg-gray-100 dark:bg-white/10 hover:bg-gray-200 dark:hover:bg-white/15 text-gray-700 dark:text-d-text text-sm font-medium transition-colors"
+          >
+            Kapat
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -79,7 +137,7 @@ function QrModal({ qr, phoneName, onClose }) {
 
 const PhoneNumbersPanel = ({ setViewMode, phoneNumbers }) => {
   const [loadingId, setLoadingId] = useState(null);
-  const [qrModal, setQrModal] = useState(null); // { qr, phoneName }
+  const [qrModal, setQrModal] = useState(null); // { phoneId, phoneName, qr }
   const [toast, setToast] = useState(null);
 
   const showToast = (msg, type = 'info') => {
@@ -96,7 +154,7 @@ const PhoneNumbersPanel = ({ setViewMode, phoneNumbers }) => {
       if (connected) {
         showToast('Hat zaten bağlı', 'success');
       } else if (qr) {
-        setQrModal({ qr, phoneName: phone.name });
+        setQrModal({ phoneId: phone.id, phoneName: phone.name, qr });
       } else {
         showToast('QR alınamadı, n8n yanıtını kontrol edin', 'error');
       }
@@ -113,8 +171,9 @@ const PhoneNumbersPanel = ({ setViewMode, phoneNumbers }) => {
     <>
       {qrModal && (
         <QrModal
-          qr={qrModal.qr}
+          phoneId={qrModal.phoneId}
           phoneName={qrModal.phoneName}
+          initialQr={qrModal.qr}
           onClose={() => setQrModal(null)}
         />
       )}
