@@ -218,15 +218,15 @@ const AdminDashboard = () => {
                     <input type="tel" className="form-control" value={newUserData.tel} onChange={(e) => setNewUserData({ ...newUserData, tel: e.target.value })} placeholder="+90 5XX XXX XX XX" />
                   </div>
                   <hr />
-                  <h6 className="mb-3">📞 İlk Hat Bilgileri</h6>
+                  <h6 className="mb-3">📞 İlk Hat Bilgileri <small className="text-muted fw-normal">(opsiyonel)</small></h6>
                   <div className="mb-3">
-                    <label className="form-label">Hat Adı <span className="text-danger">*</span></label>
-                    <input type="text" className="form-control" value={newUserData.phoneName} onChange={(e) => setNewUserData({ ...newUserData, phoneName: e.target.value })} placeholder="Örn: Ana Hat, Satış Hattı" required />
+                    <label className="form-label">Hat Adı</label>
+                    <input type="text" className="form-control" value={newUserData.phoneName} onChange={(e) => setNewUserData({ ...newUserData, phoneName: e.target.value })} placeholder="Örn: Ana Hat, Satış Hattı" />
                   </div>
                   <div className="mb-3">
-                    <label className="form-label">Webhook URL <span className="text-danger">*</span></label>
-                    <input type="url" className="form-control" value={newUserData.phoneWebhook} onChange={(e) => setNewUserData({ ...newUserData, phoneWebhook: e.target.value })} placeholder="https://n8n.example.com/webhook/..." required />
-                    <small className="text-muted">Bu hattın n8n webhook adresi</small>
+                    <label className="form-label">Webhook URL</label>
+                    <input type="url" className="form-control" value={newUserData.phoneWebhook} onChange={(e) => setNewUserData({ ...newUserData, phoneWebhook: e.target.value })} placeholder="https://n8n.example.com/webhook/..." />
+                    <small className="text-muted">Bu hattın n8n webhook adresi. Boş bırakılırsa hat oluşturulmaz.</small>
                   </div>
                   <div className="mb-3">
                     <label className="form-label">Bağlantı Tipi</label>

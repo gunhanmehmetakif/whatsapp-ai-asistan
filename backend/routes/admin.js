@@ -857,15 +857,6 @@ router.delete('/phone-numbers/:phoneId', verifyToken, isAdmin, async (req, res) 
 
     const userId = phoneCheck.rows[0].user_id;
 
-    // Son aktif numara mı kontrol et
-    const activeCount = await pool.query(
-      'SELECT COUNT(*) FROM phone_numbers WHERE user_id = $1 AND is_active = TRUE',
-      [userId]
-    );
-    if (parseInt(activeCount.rows[0].count) <= 1) {
-      return res.status(400).json({ error: 'Son numara silinemez. Kullanıcının en az bir aktif numarası olmalıdır.' });
-    }
-
     // Soft delete
     await pool.query(
       'UPDATE phone_numbers SET is_active = false, updated_at = CURRENT_TIMESTAMP WHERE id = $1',
