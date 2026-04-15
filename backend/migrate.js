@@ -119,6 +119,7 @@ BEGIN
             muted_at        TIMESTAMP NULL,
             pinned_at       TIMESTAMP NULL,
             blocked_at      TIMESTAMP NULL,
+            unread_count    INTEGER NOT NULL DEFAULT 0,
             created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )', NEW.id);
@@ -230,6 +231,7 @@ BEGIN
             muted_at        TIMESTAMP NULL,
             pinned_at       TIMESTAMP NULL,
             blocked_at      TIMESTAMP NULL,
+            unread_count    INTEGER NOT NULL DEFAULT 0,
             created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )', p_user_id);
@@ -966,6 +968,26 @@ ALTER TABLE user_preferences
   ADD COLUMN IF NOT EXISTS quiet_hours_start TIME,
   ADD COLUMN IF NOT EXISTS quiet_hours_end   TIME,
   ADD COLUMN IF NOT EXISTS muted_sessions    TEXT[] DEFAULT '{}';
+`,
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 17. UNREAD_COUNT TRIGGER DÜZELTME — Migration 13 sonrası oluşturulan
+//     kullanıcıların {id}_people tablosunda unread_count eksik kalıyordu.
+//     Tüm mevcut kullanıcılar için idempotent ALTER TABLE çalıştırır.
+// ═══════════════════════════════════════════════════════════════════════════
+`
+DO $$ DECLARE r RECORD; BEGIN
+  FOR r IN SELECT id FROM users WHERE role = 'user' LOOP
+    EXECUTE format(
+      'ALTER TABLE IF EXISTS %I ADD COLUMN IF NOT EXISTS unread_count INTEGER NOT NULL DEFAULT 0',
+      r.id || '_people'
+    );
+    EXECUTE format(
+      'CREATE INDEX IF NOT EXISTS %I ON %I(unread_count) WHERE unread_count > 0',
+      'idx_' || r.id || '_people_unread', r.id || '_people'
+    );
+  END LOOP;
+END; $$;
 `,
 
 ];
