@@ -145,7 +145,7 @@ BEGIN
             metadata             JSONB        NOT NULL DEFAULT ''{}'',
             sender_ip            VARCHAR(45)  DEFAULT NULL,
             sender_type          VARCHAR(20)  NOT NULL DEFAULT ''agent''
-                                 CHECK (sender_type IN (''customer'',''agent'',''ai'')),
+                                 CHECK (sender_type IN (''customer'',''agent'',''ai'',''self'')),
             webhook_error        VARCHAR(500) DEFAULT NULL,
             zaman                TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP
         )', NEW.id, NEW.id, NEW.id);
@@ -256,7 +256,7 @@ BEGIN
             metadata             JSONB        NOT NULL DEFAULT ''{}'',
             sender_ip            VARCHAR(45)  DEFAULT NULL,
             sender_type          VARCHAR(20)  NOT NULL DEFAULT ''agent''
-                                 CHECK (sender_type IN (''customer'',''agent'',''ai'')),
+                                 CHECK (sender_type IN (''customer'',''agent'',''ai'',''self'')),
             webhook_error        VARCHAR(500) DEFAULT NULL,
             zaman                TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP
         )', p_user_id, p_user_id, p_user_id);
@@ -985,6 +985,30 @@ DO $$ DECLARE r RECORD; BEGIN
     EXECUTE format(
       'CREATE INDEX IF NOT EXISTS %I ON %I(unread_count) WHERE unread_count > 0',
       'idx_' || r.id || '_people_unread', r.id || '_people'
+    );
+  END LOOP;
+END; $$;
+`,
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 18. SENDER_TYPE 'self' — Evolution QR hatlarında telefondan/Telegram'dan
+//     gönderilen mesajlar için yeni gönderici tipi eklendi.
+//     Mevcut CHECK kısıtı DROP → yenisi eklenir (idempotent).
+// ═══════════════════════════════════════════════════════════════════════════
+`
+DO $$ DECLARE r RECORD; BEGIN
+  FOR r IN SELECT id FROM users WHERE role = 'user' LOOP
+    -- Eski CHECK kısıtını kaldır (constraint adı otomatik atanmış olabilir)
+    EXECUTE format(
+      'ALTER TABLE IF EXISTS %I DROP CONSTRAINT IF EXISTS %I',
+      r.id || '_chat',
+      r.id || '_chat_sender_type_check'
+    );
+    -- Yeni CHECK kısıtını ekle ('self' dahil)
+    EXECUTE format(
+      'ALTER TABLE IF EXISTS %I ADD CONSTRAINT %I CHECK (sender_type IN (''customer'',''agent'',''ai'',''self''))',
+      r.id || '_chat',
+      r.id || '_chat_sender_type_check'
     );
   END LOOP;
 END; $$;

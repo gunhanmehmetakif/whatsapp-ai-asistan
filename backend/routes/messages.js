@@ -218,7 +218,7 @@ const upload = multer({
 router.post('/incoming', verifyWebhookKey, [
   body('session_id').notEmpty().withMessage('session_id gerekli').isString(),
   body('message_type').isIn(['text', 'image', 'file', 'document', 'video', 'audio', 'location', 'sticker']).withMessage('Geçersiz mesaj formatı'),
-  body('sender_type').optional().isIn(['customer', 'ai']).withMessage('Geçersiz sender_type — customer veya ai olmalı'),
+  body('sender_type').optional().isIn(['customer', 'ai', 'self']).withMessage('Geçersiz sender_type — customer, ai veya self olmalı'),
   body('mesaj_id').optional().isString(),
   body('context_id').optional().isString(), // Yanıtlanan mesajın whatsapp_message_id'si
   body('message_content').optional().isString(),
@@ -246,10 +246,19 @@ router.post('/incoming', verifyWebhookKey, [
   } = req.body;
   // WhatsApp 'document' → sistemde 'file' olarak normalize et
   const message_type = req.body.message_type === 'document' ? 'file' : req.body.message_type;
-  // Gönderici tipi: 'customer' (gelen, default) veya 'ai' (n8n AI cevabı, giden)
-  const senderType = req.body.sender_type === 'ai' ? 'ai' : 'customer';
-  const direction  = senderType === 'ai' ? 'out' : 'in';
-  const mesajDurumu = senderType === 'ai' ? 'sent' : 'delivered';
+  // Gönderici tipi:
+  //   'customer' — müşteriden gelen mesaj (default)
+  //   'ai'       — n8n AI bot cevabı, giden
+  //   'self'     — Evolution QR hatlarda telefondan/Telegram'dan gönderilmiş mesaj, giden
+  const rawSenderType = req.body.sender_type;
+  const senderType = (rawSenderType === 'ai' || rawSenderType === 'self') ? rawSenderType : 'customer';
+  const direction  = senderType === 'customer' ? 'in' : 'out';
+  const mesajDurumu = senderType === 'customer' ? 'delivered' : 'sent';
+
+  if (senderType === 'self') {
+    const logId = session_id ? session_id.replace(/.(?=.{4})/g, '*') : '???';
+    console.log(`📱 [self] Telefondan gönderilen mesaj alındı — session: ${logId}, hat: ${req.webhookUser.phone_number_id}, tür: ${message_type}`);
+  }
 
   // Konum mesajı için lat/lng zorunlu
   if (message_type === 'location' && (latitude == null || longitude == null)) {
@@ -392,7 +401,7 @@ router.post('/incoming', verifyWebhookKey, [
     let repliedToSnapshot = null;
     if (context_id) {
       const repliedMsg = await pool.query(
-        `SELECT id, direction, mesaj, mesaj_turu, file_id FROM "${kullancı_id}_chat" WHERE whatsapp_message_id = $1`,
+        `SELECT id, direction, mesaj, mesaj_turu, file_id, sender_type FROM "${kullancı_id}_chat" WHERE whatsapp_message_id = $1`,
         [context_id]
       );
       if (repliedMsg.rows.length > 0) {
@@ -400,6 +409,7 @@ router.post('/incoming', verifyWebhookKey, [
         repliedToId = orig.id;
         repliedToSnapshot = {
           direction: orig.direction,
+          sender_type: orig.sender_type,
           mesaj: decryptText(orig.mesaj, dek),
           mesaj_turu: orig.mesaj_turu,
           file_id: orig.file_id || null,
@@ -870,6 +880,7 @@ router.post('/send-template', verifyToken, [
       session_id: session_id,
       phone_number_id: phone_number_id,
       direction: newMessage.direction,
+      sender_type: newMessage.sender_type,
       mesaj_turu: newMessage.mesaj_turu,
       mesaj: templateText,
       mesaj_durumu: newMessage.mesaj_durumu,
@@ -969,7 +980,7 @@ router.post('/send', verifyToken, [
     let repliedToSnapshot = null;
     if (replied_to_whatsapp_id) {
       const repliedMsg = await pool.query(
-        `SELECT id, direction, mesaj, mesaj_turu, file_id FROM "${userId}_chat" WHERE whatsapp_message_id = $1`,
+        `SELECT id, direction, mesaj, mesaj_turu, file_id, sender_type FROM "${userId}_chat" WHERE whatsapp_message_id = $1`,
         [replied_to_whatsapp_id]
       );
       if (repliedMsg.rows.length > 0) {
@@ -977,6 +988,7 @@ router.post('/send', verifyToken, [
         repliedToId = orig.id;
         repliedToSnapshot = {
           direction: orig.direction,
+          sender_type: orig.sender_type,
           mesaj: decryptText(orig.mesaj, dek),
           mesaj_turu: orig.mesaj_turu,
           file_id: orig.file_id || null,
@@ -1035,6 +1047,7 @@ router.post('/send', verifyToken, [
       session_id: session_id,
       phone_number_id: phone_number_id,
       direction: newMessage.direction,
+      sender_type: newMessage.sender_type,
       mesaj_turu: newMessage.mesaj_turu,
       mesaj: mesaj_içeriği,
       mesaj_durumu: newMessage.mesaj_durumu,

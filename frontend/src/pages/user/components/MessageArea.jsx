@@ -1,5 +1,5 @@
 import { useEffect, useCallback, useState } from 'react';
-import { MessageCircle, Paperclip, Loader2, Download, Play, Reply, Image, Video, Mic, FileText, MapPin, ExternalLink } from 'lucide-react';
+import { MessageCircle, Paperclip, Loader2, Download, Play, Reply, Image, Video, Mic, FileText, MapPin, ExternalLink, Bot } from 'lucide-react';
 import { groupMessagesByDate } from '../utils/chatUtils';
 import { BASE_API_URL } from '../../../config/api';
 
@@ -197,6 +197,7 @@ const MessageArea = ({ messages, loading, messagesContainerRef, token, openImage
           }
           const msg = item.data;
           const isOutgoing = msg.direction === 'out';
+          const isAI = msg.sender_type === 'ai';
           const hasReactions = msg.reactions && Object.keys(msg.reactions).length > 0;
           const isHighlighted = highlightedMsgId === msg.id;
           return (
@@ -223,10 +224,19 @@ const MessageArea = ({ messages, loading, messagesContainerRef, token, openImage
               <div className={`rounded-lg px-3 py-2 shadow-sm ${
                 msg.mesaj === '⚠️ Desteklenmeyen mesaj türü'
                   ? 'bg-gray-100 dark:bg-gray-800/60 text-gray-400 dark:text-gray-500 border border-dashed border-gray-300 dark:border-gray-600'
-                  : isOutgoing
-                    ? 'bg-emerald-50 dark:bg-d-msg-out text-gray-900 dark:text-d-text'
-                    : 'bg-white dark:bg-d-msg-in text-gray-900 dark:text-d-text'
+                  : isAI
+                    ? 'bg-violet-50 dark:bg-violet-900/30 text-gray-900 dark:text-d-text'
+                    : isOutgoing
+                      ? 'bg-emerald-50 dark:bg-d-msg-out text-gray-900 dark:text-d-text'
+                      : 'bg-white dark:bg-d-msg-in text-gray-900 dark:text-d-text'
               }`}>
+                {/* AI rozeti */}
+                {isAI && (
+                  <div className="flex items-center gap-1 mb-1.5">
+                    <Bot className="w-3 h-3 text-violet-500 dark:text-violet-400" />
+                    <span className="text-[10px] font-semibold text-violet-600 dark:text-violet-400 uppercase tracking-wide">AI</span>
+                  </div>
+                )}
                 {/* Yanıtlanan mesaj bloğu — tıklayınca orijinal mesaja scroll */}
                 {msg.replied_to_snapshot && (
                   <div
@@ -235,12 +245,18 @@ const MessageArea = ({ messages, loading, messagesContainerRef, token, openImage
                     onClick={() => msg.replied_to_id && onScrollToMessage && onScrollToMessage(msg.replied_to_id)}
                     onKeyDown={(e) => e.key === 'Enter' && msg.replied_to_id && onScrollToMessage && onScrollToMessage(msg.replied_to_id)}
                     className={`mb-2 rounded overflow-hidden border-l-4 cursor-pointer transition-opacity hover:opacity-80 ${
-                      isOutgoing ? 'border-emerald-600 bg-emerald-100/60 dark:bg-emerald-900/30' : 'border-emerald-500 bg-black/5 dark:bg-white/5'
+                      isAI ? 'border-violet-500 bg-violet-100/60 dark:bg-violet-900/30'
+                        : isOutgoing ? 'border-emerald-600 bg-emerald-100/60 dark:bg-emerald-900/30'
+                        : 'border-emerald-500 bg-black/5 dark:bg-white/5'
                     } px-2.5 py-1.5`}>
                     <p className={`text-[11px] font-semibold mb-1 ${
-                      isOutgoing ? 'text-emerald-700 dark:text-emerald-400' : 'text-emerald-600 dark:text-emerald-400'
+                      isAI ? 'text-violet-700 dark:text-violet-400'
+                        : isOutgoing ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-emerald-600 dark:text-emerald-400'
                     }`}>
-                      {msg.replied_to_snapshot.direction === 'out' ? 'Siz' : (personName || 'Karşı Taraf')}
+                      {msg.replied_to_snapshot.direction === 'out'
+                        ? (msg.replied_to_snapshot.sender_type === 'ai' ? 'AI' : 'Siz')
+                        : (personName || 'Karşı Taraf')}
                     </p>
                     <ReplyMediaContent snapshot={msg.replied_to_snapshot} token={token} />
                   </div>
