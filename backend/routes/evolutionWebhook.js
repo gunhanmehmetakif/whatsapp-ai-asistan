@@ -11,12 +11,25 @@ const router  = express.Router();
 const pool    = require('../config/database');
 const { processIncomingMessage } = require('../services/incomingMessageProcessor');
 
+// Evolution API genellikle Docker network içinden POST atar; apikey header'ını
+// setWebhook payload'ında biz inject ediyoruz. İki katmanlı doğrulama:
+// 1) Docker iç ağı / localhost ise direkt geçir.
+// 2) Dış IP ise apikey header EVOLUTION_API_KEY ile eşleşmeli.
 function evolutionAuth(req, res, next) {
+  const cleanIP = (req.ip || req.connection?.remoteAddress || '').replace(/^::ffff:/, '');
+  const isInternal =
+    cleanIP === '127.0.0.1' || cleanIP === '::1' ||
+    /^10\./.test(cleanIP) ||
+    /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(cleanIP) ||
+    /^192\.168\./.test(cleanIP);
+
+  if (isInternal) return next();
+
   const apikey = req.headers['apikey'] || req.headers['x-api-key'];
-  if (!apikey || apikey !== process.env.EVOLUTION_API_KEY) {
-    return res.status(401).json({ error: 'Geçersiz API key' });
-  }
-  next();
+  if (apikey && apikey === process.env.EVOLUTION_API_KEY) return next();
+
+  console.warn(`[evolutionWebhook] Reddedildi: ip=${cleanIP} apikey=${apikey ? 'mevcut' : 'yok'}`);
+  return res.status(401).json({ error: 'Geçersiz API key veya IP' });
 }
 
 router.post('/', evolutionAuth, async (req, res) => {
@@ -66,14 +79,20 @@ async function handleMessagesUpsert(app, pool, io, userId, phoneNumberId, phoneN
   const mesaj_id    = key.id;
   const sender_type = fromMe ? 'self' : 'customer';
 
-  // messageType → normalizedType
+  // Evolution v2 (base64=true) ile gelen ham içerik:
+  // - data.message.base64           (en yaygın)
+  // - data.message.{type}.base64    (bazı sürümlerde)
   let normalizedType    = 'text';
   let message_content   = null;
   let file_url          = null;
   let file_name         = null;
+  let file_type         = null;
+  let file_base64       = null;
   let latitude          = null;
   let longitude         = null;
   let location_name_val = null;
+
+  const typedNode = message?.[messageType] || null;
 
   switch (messageType) {
     case 'conversation':
@@ -86,38 +105,59 @@ async function handleMessagesUpsert(app, pool, io, userId, phoneNumberId, phoneN
       break;
     case 'imageMessage':
       normalizedType  = 'image';
-      file_url        = message.imageMessage?.url || null;
-      message_content = message.imageMessage?.caption || null;
+      file_url        = typedNode?.url || null;
+      file_type       = typedNode?.mimetype || 'image/jpeg';
+      message_content = typedNode?.caption || null;
       break;
     case 'documentMessage':
-    case 'documentWithCaptionMessage':
-      normalizedType  = 'file';
-      file_url        = message.documentMessage?.url || message.documentWithCaptionMessage?.message?.documentMessage?.url || null;
-      file_name       = message.documentMessage?.fileName || message.documentWithCaptionMessage?.message?.documentMessage?.fileName || null;
+    case 'documentWithCaptionMessage': {
+      const docNode = message.documentMessage
+        || message.documentWithCaptionMessage?.message?.documentMessage
+        || null;
+      normalizedType = 'file';
+      file_url       = docNode?.url || null;
+      file_name      = docNode?.fileName || null;
+      file_type      = docNode?.mimetype || 'application/octet-stream';
+      message_content = docNode?.caption || null;
       break;
+    }
     case 'audioMessage':
     case 'pttMessage':
       normalizedType  = 'audio';
-      file_url        = message.audioMessage?.url || message.pttMessage?.url || null;
+      file_url        = typedNode?.url || null;
+      file_type       = typedNode?.mimetype || 'audio/ogg';
       break;
     case 'videoMessage':
       normalizedType  = 'video';
-      file_url        = message.videoMessage?.url || null;
-      message_content = message.videoMessage?.caption || null;
+      file_url        = typedNode?.url || null;
+      file_type       = typedNode?.mimetype || 'video/mp4';
+      message_content = typedNode?.caption || null;
       break;
     case 'stickerMessage':
       normalizedType  = 'sticker';
-      file_url        = message.stickerMessage?.url || null;
+      file_url        = typedNode?.url || null;
+      file_type       = typedNode?.mimetype || 'image/webp';
       break;
     case 'locationMessage':
       normalizedType    = 'location';
-      latitude          = message.locationMessage?.degreesLatitude;
-      longitude         = message.locationMessage?.degreesLongitude;
-      location_name_val = message.locationMessage?.name || null;
+      latitude          = typedNode?.degreesLatitude;
+      longitude         = typedNode?.degreesLongitude;
+      location_name_val = typedNode?.name || null;
       break;
     default:
       normalizedType  = 'text';
       message_content = '[Desteklenmeyen mesaj tipi]';
+  }
+
+  // Base64 yakalama: Evolution v2 base64 etkinse ham binary buradan gelir.
+  // WhatsApp medya URL'leri AES ile şifreli olduğu için file_url'i indirmeye
+  // çalışmak işe yaramaz; base64 önceliklidir.
+  if (['image', 'file', 'video', 'audio', 'sticker'].includes(normalizedType)) {
+    file_base64 = message?.base64
+      || typedNode?.base64
+      || data?.message?.mediaBase64
+      || data?.base64
+      || null;
   }
 
   const context_id = quoted?.key?.id || null;
@@ -130,7 +170,9 @@ async function handleMessagesUpsert(app, pool, io, userId, phoneNumberId, phoneN
     mesaj_id,
     context_id,
     file_url,
+    file_base64,
     file_name,
+    file_type,
     latitude,
     longitude,
     location_name:   location_name_val,

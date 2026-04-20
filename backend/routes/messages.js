@@ -2420,11 +2420,10 @@ router.post('/phone-numbers/:id/reconnect', verifyToken, async (req, res) => {
       return res.status(400).json({ error: 'Bu hat QR bağlantı tipinde değil' });
     }
 
-    // Evolution instance yoksa oluştur
+    // Evolution instance yoksa oluştur (atomic, fail durumunda DB temiz kalır)
     if (!phone.evolution_instance_name) {
       const instanceName = `user${req.user.id}_hat${phoneId}`;
-      const { apikey }   = await evolutionService.createInstance(instanceName);
-      await evolutionService.setWebhook(instanceName);
+      const { apikey } = await evolutionService.setupInstance(instanceName);
       await pool.query(
         `UPDATE phone_numbers SET evolution_instance_name = $1, evolution_instance_key = $2 WHERE id = $3`,
         [instanceName, apikey, phoneId]
@@ -2441,13 +2440,22 @@ router.post('/phone-numbers/:id/reconnect', verifyToken, async (req, res) => {
       return res.json({ connected: true, warning: 'Hat zaten bağlı. Yeni QR almak bağlantıyı kesecek.' });
     }
 
-    // QR al
-    const qr = await evolutionService.getQR(instanceName);
+    // QR al — yeni kurulan instance'da QR birkaç saniye gecikebilir
+    let qr = null;
+    for (let i = 0; i < 3; i++) {
+      qr = await evolutionService.getQR(instanceName);
+      if (qr) break;
+      await new Promise(r => setTimeout(r, 1500));
+    }
     return res.json({ connected: false, qr });
 
   } catch (error) {
     console.error('Reconnect error:', error.message);
-    res.status(500).json({ error: 'Bağlantı isteği gönderilemedi: ' + error.message });
+    res.status(502).json({
+      error: 'Bağlantı isteği gönderilemedi: ' + error.message,
+      evolution_status: error.evolutionStatus || null,
+      evolution_data:   error.evolutionData || null,
+    });
   }
 });
 
@@ -2458,6 +2466,7 @@ router.post('/phone-numbers/:id/reconnect', verifyToken, async (req, res) => {
  */
 router.post('/phone-numbers', verifyToken, [
   body('name').trim().notEmpty().withMessage('Hat adı gerekli').isLength({ max: 100 }),
+  body('phone').optional({ values: 'falsy' }).isString().isLength({ max: 20 }).withMessage('Telefon en fazla 20 karakter'),
 ], async (req, res) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
@@ -2465,16 +2474,19 @@ router.post('/phone-numbers', verifyToken, [
   }
 
   const userId = req.user.id;
-  const { name } = req.body;
+  const { name, phone } = req.body;
+  let createdPhoneId = null;
 
   try {
-    // Kullanıcı limitini kontrol et
+    // Kullanıcı limitini kontrol et — sadece aktif (instance'ı kurulu) hatlar sayılır
     const limitRes = await pool.query(
       'SELECT max_evolution_lines FROM users WHERE id = $1', [userId]
     );
     const maxLines   = limitRes.rows[0]?.max_evolution_lines ?? 1;
     const countRes   = await pool.query(
-      `SELECT COUNT(*) FROM phone_numbers WHERE user_id = $1 AND connection_type = 'evolution_qr'`,
+      `SELECT COUNT(*) FROM phone_numbers
+       WHERE user_id = $1 AND connection_type = 'evolution_qr' AND is_active = TRUE
+         AND evolution_instance_name IS NOT NULL`,
       [userId]
     );
     const currentCount = parseInt(countRes.rows[0].count);
@@ -2485,28 +2497,32 @@ router.post('/phone-numbers', verifyToken, [
     // API key üret ve hat oluştur
     const { apiKey, apiKeyHash, apiKeyPrefix } = generateApiKey();
     const phoneInsert = await pool.query(
-      `INSERT INTO phone_numbers (user_id, name, connection_type, api_key_hash, api_key_prefix)
-       VALUES ($1, $2, 'evolution_qr', $3, $4) RETURNING id`,
-      [userId, name, apiKeyHash, apiKeyPrefix]
+      `INSERT INTO phone_numbers (user_id, name, phone, connection_type, api_key_hash, api_key_prefix)
+       VALUES ($1, $2, $3, 'evolution_qr', $4, $5) RETURNING id`,
+      [userId, name, phone || null, apiKeyHash, apiKeyPrefix]
     );
-    const newPhoneId   = phoneInsert.rows[0].id;
-    const instanceName = `user${userId}_hat${newPhoneId}`;
+    createdPhoneId = phoneInsert.rows[0].id;
+    const instanceName = `user${userId}_hat${createdPhoneId}`;
 
-    // Evolution instance oluştur
-    const { apikey: instanceKey } = await evolutionService.createInstance(instanceName);
-    await evolutionService.setWebhook(instanceName);
+    // Evolution instance + webhook (atomik, fail rollback)
+    const { apikey: instanceKey } = await evolutionService.setupInstance(instanceName);
 
     await pool.query(
       `UPDATE phone_numbers SET evolution_instance_name = $1, evolution_instance_key = $2 WHERE id = $3`,
-      [instanceName, instanceKey, newPhoneId]
+      [instanceName, instanceKey, createdPhoneId]
     );
 
-    // QR al
-    const qr = await evolutionService.getQR(instanceName);
+    // QR al — yeni instance'da QR birkaç saniyede hazırlanabilir
+    let qr = null;
+    for (let i = 0; i < 3; i++) {
+      qr = await evolutionService.getQR(instanceName);
+      if (qr) break;
+      await new Promise(r => setTimeout(r, 1500));
+    }
 
     res.status(201).json({
       success: true,
-      phone_number_id: newPhoneId,
+      phone_number_id: createdPhoneId,
       connected: false,
       qr,
       apiKey,
@@ -2514,7 +2530,15 @@ router.post('/phone-numbers', verifyToken, [
     });
   } catch (error) {
     console.error('Phone create error:', error.message);
-    res.status(500).json({ error: 'Hat oluşturulamadı: ' + error.message });
+    // Rollback: yarım kalan phone kaydını sil
+    if (createdPhoneId) {
+      try { await pool.query('DELETE FROM phone_numbers WHERE id = $1', [createdPhoneId]); } catch {}
+    }
+    res.status(502).json({
+      error: 'Hat oluşturulamadı: ' + error.message,
+      evolution_status: error.evolutionStatus || null,
+      evolution_data:   error.evolutionData || null,
+    });
   }
 });
 

@@ -1,55 +1,114 @@
 const axios = require('axios');
 
-const BASE   = () => process.env.EVOLUTION_API_URL;
-const GKEY   = () => process.env.EVOLUTION_API_KEY;
-const WH_URL = () => process.env.BACKEND_URL
-  ? `${process.env.BACKEND_URL}/api/webhook/evolution`
-  : `${(process.env.FRONTEND_URL || 'http://localhost:3000').replace(':5173', ':3000')}/api/webhook/evolution`;
+const BASE = () => {
+  const url = process.env.EVOLUTION_API_URL;
+  if (!url) throw new Error('EVOLUTION_API_URL tanımlı değil');
+  return url.replace(/\/+$/, '');
+};
+const GKEY = () => {
+  const k = process.env.EVOLUTION_API_KEY;
+  if (!k) throw new Error('EVOLUTION_API_KEY tanımlı değil');
+  return k;
+};
+const WH_URL = () => {
+  const base = process.env.BACKEND_URL;
+  if (!base) throw new Error('BACKEND_URL tanımlı değil — Evolution webhook URL üretilemiyor');
+  return `${base.replace(/\/+$/, '')}/api/webhook/evolution`;
+};
+
+// Evolution API hata mesajını response.data ile zenginleştir.
+function wrapEvoError(err, action) {
+  const status = err.response?.status;
+  const data   = err.response?.data;
+  const detail = data ? (typeof data === 'string' ? data : JSON.stringify(data)) : err.message;
+  const e = new Error(`[Evolution ${action}] ${status || ''} ${detail}`.trim());
+  e.cause          = err;
+  e.evolutionData  = data;
+  e.evolutionStatus = status;
+  return e;
+}
 
 async function createInstance(instanceName) {
-  const res = await axios.post(`${BASE()}/instance/create`, {
-    instanceName,
-    qrcode: true,
-    integration: 'WHATSAPP-BAILEYS',
-  }, {
-    headers: { apikey: GKEY() },
-    timeout: 30000,
-  });
-  // { instance: { instanceName, apikey } }
-  const apikey = res.data?.hash?.apikey
-    || res.data?.instance?.apikey
-    || res.data?.apikey
-    || null;
-  return { instanceName, apikey };
+  try {
+    const res = await axios.post(`${BASE()}/instance/create`, {
+      instanceName,
+      qrcode: true,
+      integration: 'WHATSAPP-BAILEYS',
+      // v2: webhook'u atomik olarak set et
+      webhook: {
+        url: WH_URL(),
+        byEvents: false,
+        base64: true,
+        events: ['MESSAGES_UPSERT', 'CONNECTION_UPDATE', 'MESSAGES_UPDATE'],
+        headers: { apikey: GKEY() },
+      },
+    }, {
+      headers: { apikey: GKEY(), 'Content-Type': 'application/json' },
+      timeout: 30000,
+    });
+
+    const apikey = res.data?.hash?.apikey
+      || (typeof res.data?.hash === 'string' ? res.data.hash : null)
+      || res.data?.instance?.apikey
+      || res.data?.apikey
+      || null;
+
+    if (!apikey) {
+      throw new Error(`Evolution instance oluşturuldu ama apikey yanıttan okunamadı: ${JSON.stringify(res.data).slice(0, 300)}`);
+    }
+    return { instanceName, apikey };
+  } catch (err) {
+    if (err.response) throw wrapEvoError(err, 'createInstance');
+    throw err;
+  }
 }
 
 async function setWebhook(instanceName) {
-  await axios.post(`${BASE()}/webhook/set/${instanceName}`, {
-    enabled: true,
-    url: WH_URL(),
-    events: ['MESSAGES_UPSERT', 'CONNECTION_UPDATE', 'MESSAGES_UPDATE'],
-    webhookByEvents: false,
-    webhookBase64: false,
-  }, {
-    headers: { apikey: GKEY() },
-    timeout: 10000,
-  });
+  try {
+    await axios.post(`${BASE()}/webhook/set/${instanceName}`, {
+      webhook: {
+        enabled: true,
+        url: WH_URL(),
+        byEvents: false,
+        base64: true,
+        events: ['MESSAGES_UPSERT', 'CONNECTION_UPDATE', 'MESSAGES_UPDATE'],
+        headers: { apikey: GKEY() },
+      },
+    }, {
+      headers: { apikey: GKEY(), 'Content-Type': 'application/json' },
+      timeout: 10000,
+    });
+  } catch (err) {
+    if (err.response) throw wrapEvoError(err, 'setWebhook');
+    throw err;
+  }
 }
 
 async function getQR(instanceName) {
-  const res = await axios.get(`${BASE()}/instance/connect/${instanceName}`, {
-    headers: { apikey: GKEY() },
-    timeout: 15000,
-  });
-  return res.data?.base64 || res.data?.qrcode?.base64 || null;
+  try {
+    const res = await axios.get(`${BASE()}/instance/connect/${instanceName}`, {
+      headers: { apikey: GKEY() },
+      timeout: 15000,
+    });
+    return res.data?.base64 || res.data?.qrcode?.base64 || res.data?.code || null;
+  } catch (err) {
+    if (err.response) throw wrapEvoError(err, 'getQR');
+    throw err;
+  }
 }
 
 async function getConnectionState(instanceName) {
-  const res = await axios.get(`${BASE()}/instance/connectionState/${instanceName}`, {
-    headers: { apikey: GKEY() },
-    timeout: 10000,
-  });
-  return res.data?.instance?.state || res.data?.state || 'unknown';
+  try {
+    const res = await axios.get(`${BASE()}/instance/connectionState/${instanceName}`, {
+      headers: { apikey: GKEY() },
+      timeout: 10000,
+    });
+    return res.data?.instance?.state || res.data?.state || 'unknown';
+  } catch (err) {
+    if (err.response?.status === 404) return 'unknown';
+    if (err.response) throw wrapEvoError(err, 'getConnectionState');
+    throw err;
+  }
 }
 
 async function deleteInstance(instanceName) {
@@ -60,48 +119,107 @@ async function deleteInstance(instanceName) {
     });
   } catch (err) {
     // 404 = instance zaten yok, sessizce geç
-    if (!err.response || err.response.status !== 404) throw err;
+    if (err.response?.status === 404) return;
+    if (err.response) throw wrapEvoError(err, 'deleteInstance');
+    throw err;
+  }
+}
+
+async function logoutInstance(instanceName) {
+  try {
+    await axios.delete(`${BASE()}/instance/logout/${instanceName}`, {
+      headers: { apikey: GKEY() },
+      timeout: 10000,
+    });
+  } catch (err) {
+    if (err.response?.status === 404) return;
+    if (err.response) throw wrapEvoError(err, 'logoutInstance');
+    throw err;
   }
 }
 
 async function sendText(instanceName, instanceKey, number, text, quotedId) {
-  const body = { number, text };
-  if (quotedId) body.quoted = { key: { id: quotedId } };
-  const res = await axios.post(`${BASE()}/message/sendText/${instanceName}`, body, {
-    headers: { apikey: instanceKey },
-    timeout: 30000,
-  });
-  return res.data?.key?.id || null;
+  try {
+    const body = { number, text };
+    if (quotedId) body.quoted = { key: { id: quotedId } };
+    const res = await axios.post(`${BASE()}/message/sendText/${instanceName}`, body, {
+      headers: { apikey: instanceKey, 'Content-Type': 'application/json' },
+      timeout: 30000,
+    });
+    return res.data?.key?.id || null;
+  } catch (err) {
+    if (err.response) throw wrapEvoError(err, 'sendText');
+    throw err;
+  }
 }
 
 async function sendMedia(instanceName, instanceKey, number, mediatype, media, fileName, caption) {
-  const res = await axios.post(`${BASE()}/message/sendMedia/${instanceName}`, {
-    number,
-    mediatype,
-    media,
-    fileName: fileName || '',
-    caption: caption || '',
-  }, {
-    headers: { apikey: instanceKey },
-    timeout: 60000,
-    maxContentLength: 150 * 1024 * 1024,
-    maxBodyLength: 150 * 1024 * 1024,
-  });
-  return res.data?.key?.id || null;
+  try {
+    const res = await axios.post(`${BASE()}/message/sendMedia/${instanceName}`, {
+      number,
+      mediatype,
+      media,
+      fileName: fileName || '',
+      caption:  caption || '',
+    }, {
+      headers: { apikey: instanceKey, 'Content-Type': 'application/json' },
+      timeout: 60000,
+      maxContentLength: 150 * 1024 * 1024,
+      maxBodyLength:    150 * 1024 * 1024,
+    });
+    return res.data?.key?.id || null;
+  } catch (err) {
+    if (err.response) throw wrapEvoError(err, 'sendMedia');
+    throw err;
+  }
 }
 
 async function sendAudio(instanceName, instanceKey, number, audioBase64) {
-  const res = await axios.post(`${BASE()}/message/sendWhatsAppAudio/${instanceName}`, {
-    number,
-    audio: audioBase64,
-    encoding: true,
-  }, {
-    headers: { apikey: instanceKey },
-    timeout: 60000,
-    maxContentLength: 150 * 1024 * 1024,
-    maxBodyLength: 150 * 1024 * 1024,
-  });
-  return res.data?.key?.id || null;
+  try {
+    const res = await axios.post(`${BASE()}/message/sendWhatsAppAudio/${instanceName}`, {
+      number,
+      audio: audioBase64,
+      encoding: true,
+    }, {
+      headers: { apikey: instanceKey, 'Content-Type': 'application/json' },
+      timeout: 60000,
+      maxContentLength: 150 * 1024 * 1024,
+      maxBodyLength:    150 * 1024 * 1024,
+    });
+    return res.data?.key?.id || null;
+  } catch (err) {
+    if (err.response) throw wrapEvoError(err, 'sendAudio');
+    throw err;
+  }
 }
 
-module.exports = { createInstance, setWebhook, getQR, getConnectionState, deleteInstance, sendText, sendMedia, sendAudio };
+/**
+ * Bir hat için Evolution instance'ı kur:
+ *   1) createInstance — webhook payload'ı atomik gönderilir (v2)
+ *   2) setWebhook    — eski sürümler için idempotent ek garanti
+ * setWebhook fail olursa instance silinir → çağıran rollback yapabilir.
+ * Dönüş: { instanceName, apikey }
+ */
+async function setupInstance(instanceName) {
+  const created = await createInstance(instanceName);
+  try {
+    await setWebhook(instanceName);
+  } catch (err) {
+    try { await deleteInstance(instanceName); } catch {}
+    throw err;
+  }
+  return created;
+}
+
+module.exports = {
+  createInstance,
+  setWebhook,
+  setupInstance,
+  getQR,
+  getConnectionState,
+  deleteInstance,
+  logoutInstance,
+  sendText,
+  sendMedia,
+  sendAudio,
+};

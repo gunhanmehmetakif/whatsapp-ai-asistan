@@ -137,6 +137,7 @@ function QrModal({ phoneId, phoneName, initialQr, onClose }) {
 
 function AddPhoneModal({ onClose, onCreated }) {
   const [name, setName]       = useState('');
+  const [phone, setPhone]     = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError]     = useState('');
 
@@ -146,7 +147,9 @@ function AddPhoneModal({ onClose, onCreated }) {
     setLoading(true);
     setError('');
     try {
-      const res = await api.post('/messages/phone-numbers', { name: name.trim() });
+      const payload = { name: name.trim() };
+      if (phone.trim()) payload.phone = phone.trim();
+      const res = await api.post('/messages/phone-numbers', payload);
       onCreated(res.data);
     } catch (err) {
       setError(err?.response?.data?.error || 'Hat oluşturulamadı');
@@ -170,6 +173,14 @@ function AddPhoneModal({ onClose, onCreated }) {
             placeholder="Hat adı (örn. İş Hattı)"
             value={name}
             onChange={e => setName(e.target.value)}
+            className="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-d-border bg-white dark:bg-d-search text-gray-900 dark:text-d-text text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+          />
+          <input
+            type="text"
+            placeholder="Telefon (opsiyonel, örn. 905xxxxxxxxx)"
+            value={phone}
+            onChange={e => setPhone(e.target.value)}
+            maxLength={20}
             className="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-d-border bg-white dark:bg-d-search text-gray-900 dark:text-d-text text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
           />
           {error && <p className="text-xs text-red-500">{error}</p>}
@@ -248,6 +259,8 @@ const PhoneNumbersPanel = ({ setViewMode, phoneNumbers, onPhonesChanged }) => {
     setShowAddModal(false);
     if (data.qr) {
       setQrModal({ phoneId: data.phone_number_id, phoneName: 'Yeni Hat', qr: data.qr });
+    } else {
+      showToast('Hat oluşturuldu. QR almak için "Yeni QR" butonuna basın.', 'success');
     }
     if (onPhonesChanged) onPhonesChanged();
   };

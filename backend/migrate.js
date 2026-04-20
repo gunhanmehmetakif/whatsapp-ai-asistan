@@ -1038,6 +1038,18 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS max_evolution_lines INTEGER DEFAULT 1
 ALTER TABLE phone_numbers ALTER COLUMN webhook DROP NOT NULL;
 `,
 
+// ═══════════════════════════════════════════════════════════════════════════
+// 22. Eski rollback bug'ı sebebiyle evolution_instance_name'i NULL kalan
+//     yarım kalmış evolution_qr hatlarını sil. Bu hatlar Evolution tarafında
+//     karşılığı olmayan ölü kayıtlardır ve max_evolution_lines limitini
+//     yanlış doldururlar.
+// ═══════════════════════════════════════════════════════════════════════════
+`
+DELETE FROM phone_numbers
+ WHERE connection_type = 'evolution_qr'
+   AND evolution_instance_name IS NULL;
+`,
+
 ];
 
 async function runMigrations() {

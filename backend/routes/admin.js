@@ -134,16 +134,25 @@ router.post('/users', verifyToken, isAdmin, [
       const newPhoneId   = pInsert.rows[0].id;
       const instanceName = `user${newUserId}_hat${newPhoneId}`;
       try {
-        const { apikey: instanceKey } = await evolutionService.createInstance(instanceName);
-        await evolutionService.setWebhook(instanceName);
+        const { apikey: instanceKey } = await evolutionService.setupInstance(instanceName);
         await pool.query(
           `UPDATE phone_numbers SET evolution_instance_name = $1, evolution_instance_key = $2 WHERE id = $3`,
           [instanceName, instanceKey, newPhoneId]
         );
+        phoneApiKeyResult = { apiKey: phoneApiKey, apiKeyPrefix: phoneApiKeyPrefix };
       } catch (evoErr) {
         console.error('[Admin] Evolution instance oluşturma hatası:', evoErr.message);
+        // Rollback: yarım kalan phone kaydını sil. Kullanıcı oluşmuş kalır;
+        // admin kullanıcı detay sayfasından hattı manuel olarak ekleyebilir.
+        await pool.query('DELETE FROM phone_numbers WHERE id = $1', [newPhoneId]);
+        return res.status(502).json({
+          error: 'Kullanıcı oluştu ancak Evolution hattı eklenemedi. Hatları kullanıcı detayından ekleyin: ' + evoErr.message,
+          user_created:     true,
+          user_id:          newUserId,
+          evolution_status: evoErr.evolutionStatus || null,
+          evolution_data:   evoErr.evolutionData || null,
+        });
       }
-      phoneApiKeyResult = { apiKey: phoneApiKey, apiKeyPrefix: phoneApiKeyPrefix };
     } else {
       const phoneWh = phoneWebhook || webhook;
       if (phoneWh && role !== 'admin') {
@@ -790,14 +799,20 @@ router.post('/users/:id/phone-numbers', verifyToken, isAdmin, [
       const instanceName = `user${userId}_hat${newPhone.id}`;
 
       try {
-        const { apikey: instanceKey } = await evolutionService.createInstance(instanceName);
-        await evolutionService.setWebhook(instanceName);
+        const { apikey: instanceKey } = await evolutionService.setupInstance(instanceName);
         await pool.query(
           `UPDATE phone_numbers SET evolution_instance_name = $1, evolution_instance_key = $2 WHERE id = $3`,
           [instanceName, instanceKey, newPhone.id]
         );
+        newPhone.evolution_instance_name = instanceName;
       } catch (evoErr) {
         console.error('[Admin] Evolution instance oluşturma hatası:', evoErr.message);
+        await pool.query('DELETE FROM phone_numbers WHERE id = $1', [newPhone.id]);
+        return res.status(502).json({
+          error: 'Evolution API hattı oluşturulamadı: ' + evoErr.message,
+          evolution_status: evoErr.evolutionStatus || null,
+          evolution_data:   evoErr.evolutionData || null,
+        });
       }
 
       res.status(201).json({
