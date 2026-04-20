@@ -10,13 +10,14 @@ const { generateEncryptedDEK } = require('../utils/encryption');
 const { logFromRequest, ACTIONS } = require('../utils/auditLogger');
 const { deleteObject } = require('../services/storageService');
 const { validateWebhookUrlStrict } = require('../utils/webhookValidator');
+const evolutionService = require('../services/evolutionService');
 
 // Tüm kullanıcıları listele (sadece admin)
 router.get('/users', verifyToken, isAdmin, async (req, res) => {
   try {
     const result = await pool.query(
       `SELECT id, user_number, full_name, email, tel, webhook, role, is_active,
-              is_first_login, connection_type, api_key_prefix, created_at, last_login
+              is_first_login, connection_type, api_key_prefix, max_evolution_lines, created_at, last_login
        FROM users
        ORDER BY created_at DESC`
     );
@@ -70,7 +71,7 @@ router.post('/users', verifyToken, isAdmin, [
       return res.status(400).json({ errors: errors.array() });
     }
 
-    const { fullName, email, tel, webhook, role, connection_type, modules, phoneName, phoneWebhook, phoneConnectionType } = req.body;
+    const { fullName, email, tel, webhook, role, connection_type, modules, phoneName, phoneWebhook, phoneConnectionType, maxEvolutionLines } = req.body;
 
     // Email kontrolü
     const emailCheck = await pool.query(
@@ -96,11 +97,12 @@ router.post('/users', verifyToken, isAdmin, [
     // Kullanıcıya özel API key üret
     const { apiKey, apiKeyHash, apiKeyPrefix } = generateApiKey();
 
+    const maxEvoLines = (typeof maxEvolutionLines === 'number' && maxEvolutionLines >= 0) ? maxEvolutionLines : 1;
     const result = await pool.query(
-      `INSERT INTO users (user_number, full_name, email, tel, webhook, password, role, is_first_login, connection_type, encryption_key, api_key_hash, api_key_prefix) 
-       VALUES ($1, $2, $3, $4, $5, $6, $7, true, $8, $9, $10, $11) 
-       RETURNING id, user_number, full_name, email, tel, webhook, role, connection_type, created_at`,
-      [userNumber, fullName, email, tel || null, webhook, hashedPassword, role, connType, encryptionKey, apiKeyHash, apiKeyPrefix]
+      `INSERT INTO users (user_number, full_name, email, tel, webhook, password, role, is_first_login, connection_type, encryption_key, api_key_hash, api_key_prefix, max_evolution_lines)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, true, $8, $9, $10, $11, $12)
+       RETURNING id, user_number, full_name, email, tel, webhook, role, connection_type, max_evolution_lines, created_at`,
+      [userNumber, fullName, email, tel || null, webhook, hashedPassword, role, connType, encryptionKey, apiKeyHash, apiKeyPrefix, maxEvoLines]
     );
 
     // Eğer modules parametresi verilmişse, trigger'ın atadığı varsayılanlar yerine bunları kullan
@@ -116,24 +118,47 @@ router.post('/users', verifyToken, isAdmin, [
       }
     }
 
-    // Phone number kaydı oluştur (yeni format veya eski format)
+    // Phone number kaydı oluştur
     let phoneApiKeyResult = null;
-    const phoneWh = phoneWebhook || webhook;
     const phoneConnType = phoneConnectionType || connType;
-    const phoneNm = phoneName || 'Ana Hat';
-    if (phoneWh && role !== 'admin') {
-      // SSRF koruması: webhook URL'sini doğrula
-      const urlCheck = await validateWebhookUrlStrict(phoneWh);
-      if (!urlCheck.safe) {
-        return res.status(400).json({ error: 'Webhook URL güvenli değil: ' + urlCheck.reason });
-      }
+    const phoneNm       = phoneName || 'Ana Hat';
+
+    if (role !== 'admin' && phoneConnType === 'evolution_qr') {
+      // Evolution QR hat: instance oluştur, webhook URL gerekmez
       const { apiKey: phoneApiKey, apiKeyHash: phoneApiKeyHash, apiKeyPrefix: phoneApiKeyPrefix } = generateApiKey();
-      await pool.query(
-        `INSERT INTO phone_numbers (user_id, name, webhook, connection_type, api_key_hash, api_key_prefix)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
-        [newUserId, phoneNm, phoneWh, phoneConnType, phoneApiKeyHash, phoneApiKeyPrefix]
+      const pInsert = await pool.query(
+        `INSERT INTO phone_numbers (user_id, name, connection_type, api_key_hash, api_key_prefix)
+         VALUES ($1, $2, 'evolution_qr', $3, $4) RETURNING id`,
+        [newUserId, phoneNm, phoneApiKeyHash, phoneApiKeyPrefix]
       );
+      const newPhoneId   = pInsert.rows[0].id;
+      const instanceName = `user${newUserId}_hat${newPhoneId}`;
+      try {
+        const { apikey: instanceKey } = await evolutionService.createInstance(instanceName);
+        await evolutionService.setWebhook(instanceName);
+        await pool.query(
+          `UPDATE phone_numbers SET evolution_instance_name = $1, evolution_instance_key = $2 WHERE id = $3`,
+          [instanceName, instanceKey, newPhoneId]
+        );
+      } catch (evoErr) {
+        console.error('[Admin] Evolution instance oluşturma hatası:', evoErr.message);
+      }
       phoneApiKeyResult = { apiKey: phoneApiKey, apiKeyPrefix: phoneApiKeyPrefix };
+    } else {
+      const phoneWh = phoneWebhook || webhook;
+      if (phoneWh && role !== 'admin') {
+        const urlCheck = await validateWebhookUrlStrict(phoneWh);
+        if (!urlCheck.safe) {
+          return res.status(400).json({ error: 'Webhook URL güvenli değil: ' + urlCheck.reason });
+        }
+        const { apiKey: phoneApiKey, apiKeyHash: phoneApiKeyHash, apiKeyPrefix: phoneApiKeyPrefix } = generateApiKey();
+        await pool.query(
+          `INSERT INTO phone_numbers (user_id, name, webhook, connection_type, api_key_hash, api_key_prefix)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [newUserId, phoneNm, phoneWh, phoneConnType, phoneApiKeyHash, phoneApiKeyPrefix]
+        );
+        phoneApiKeyResult = { apiKey: phoneApiKey, apiKeyPrefix: phoneApiKeyPrefix };
+      }
     }
 
     // Mail gönder (hata olsa bile kullanıcı oluşturulmuş olur)
@@ -181,7 +206,7 @@ router.put('/users/:id', verifyToken, isAdmin, [
     }
 
     const { id } = req.params;
-    const { full_name, email, tel, role, is_active } = req.body;
+    const { full_name, email, tel, role, is_active, max_evolution_lines } = req.body;
 
     // Email değişikliği varsa kontrol et
     if (email) {
@@ -222,6 +247,11 @@ router.put('/users/:id', verifyToken, isAdmin, [
     if (is_active !== undefined) {
       updateFields.push(`is_active = $${paramCount}`);
       values.push(is_active);
+      paramCount++;
+    }
+    if (max_evolution_lines !== undefined && Number.isInteger(Number(max_evolution_lines)) && Number(max_evolution_lines) >= 0) {
+      updateFields.push(`max_evolution_lines = $${paramCount}`);
+      values.push(Number(max_evolution_lines));
       paramCount++;
     }
 
@@ -724,7 +754,7 @@ router.get('/users/:id/phone-numbers', verifyToken, isAdmin, async (req, res) =>
 router.post('/users/:id/phone-numbers', verifyToken, isAdmin, [
   body('name').trim().notEmpty().withMessage('Hat adı gerekli').isLength({ max: 100 }),
   body('phone').optional().isString().isLength({ max: 20 }),
-  body('webhook').notEmpty().withMessage('Webhook URL gerekli').isURL().withMessage('Geçerli bir URL girin'),
+  body('webhook').optional({ values: 'falsy' }).isURL().withMessage('Geçerli bir URL girin'),
   body('connection_type').optional().isIn(['whatsapp_business', 'evolution_qr']),
 ], async (req, res) => {
   try {
@@ -746,14 +776,53 @@ router.post('/users/:id/phone-numbers', verifyToken, isAdmin, [
       return res.status(400).json({ error: 'Admin kullanıcıya numara eklenemez' });
     }
 
-    // SSRF koruması
+    // API key üret
+    const { apiKey, apiKeyHash, apiKeyPrefix } = generateApiKey();
+
+    if (connType === 'evolution_qr') {
+      // Evolution QR: webhook URL gerekmez, instance oluştur
+      const pInsert = await pool.query(
+        `INSERT INTO phone_numbers (user_id, name, phone, connection_type, api_key_hash, api_key_prefix)
+         VALUES ($1, $2, $3, 'evolution_qr', $4, $5) RETURNING id, name, phone, connection_type, api_key_prefix, is_active, created_at`,
+        [userId, name, phone || null, apiKeyHash, apiKeyPrefix]
+      );
+      const newPhone     = pInsert.rows[0];
+      const instanceName = `user${userId}_hat${newPhone.id}`;
+
+      try {
+        const { apikey: instanceKey } = await evolutionService.createInstance(instanceName);
+        await evolutionService.setWebhook(instanceName);
+        await pool.query(
+          `UPDATE phone_numbers SET evolution_instance_name = $1, evolution_instance_key = $2 WHERE id = $3`,
+          [instanceName, instanceKey, newPhone.id]
+        );
+      } catch (evoErr) {
+        console.error('[Admin] Evolution instance oluşturma hatası:', evoErr.message);
+      }
+
+      res.status(201).json({
+        success: true,
+        message: 'Evolution QR hattı eklendi',
+        phoneNumber: newPhone,
+        apiKey,
+        apiKeyPrefix,
+        warning: 'Bu API key\'i güvenli bir şekilde saklayın. Bir daha gösterilmeyecektir.'
+      });
+
+      await logFromRequest(req, ACTIONS.USER_UPDATED, 'phone_number', String(newPhone.id), {
+        action: 'phone_number_added', user_id: userId, name, connection_type: 'evolution_qr'
+      });
+      return;
+    }
+
+    // WhatsApp Business: webhook URL zorunlu
+    if (!webhook) {
+      return res.status(400).json({ error: 'WhatsApp Business hattı için Webhook URL gerekli' });
+    }
     const urlCheck = await validateWebhookUrlStrict(webhook);
     if (!urlCheck.safe) {
       return res.status(400).json({ error: 'Webhook URL güvenli değil: ' + urlCheck.reason });
     }
-
-    // API key üret
-    const { apiKey, apiKeyHash, apiKeyPrefix } = generateApiKey();
 
     const result = await pool.query(
       `INSERT INTO phone_numbers (user_id, name, phone, webhook, connection_type, api_key_hash, api_key_prefix)
@@ -766,8 +835,8 @@ router.post('/users/:id/phone-numbers', verifyToken, isAdmin, [
       success: true,
       message: 'Numara eklendi',
       phoneNumber: result.rows[0],
-      apiKey: apiKey,
-      apiKeyPrefix: apiKeyPrefix,
+      apiKey,
+      apiKeyPrefix,
       warning: 'Bu API key\'i güvenli bir şekilde saklayın. Bir daha gösterilmeyecektir.'
     });
 
@@ -848,7 +917,7 @@ router.delete('/phone-numbers/:phoneId', verifyToken, isAdmin, async (req, res) 
 
     // Numara var mı kontrol et
     const phoneCheck = await pool.query(
-      'SELECT id, user_id FROM phone_numbers WHERE id = $1',
+      'SELECT id, user_id, connection_type, evolution_instance_name FROM phone_numbers WHERE id = $1',
       [phoneId]
     );
     if (phoneCheck.rows.length === 0) {
@@ -856,6 +925,15 @@ router.delete('/phone-numbers/:phoneId', verifyToken, isAdmin, async (req, res) 
     }
 
     const userId = phoneCheck.rows[0].user_id;
+
+    // Evolution instance'ı sil
+    if (phoneCheck.rows[0].connection_type === 'evolution_qr' && phoneCheck.rows[0].evolution_instance_name) {
+      try {
+        await evolutionService.deleteInstance(phoneCheck.rows[0].evolution_instance_name);
+      } catch (evoErr) {
+        console.error('[Admin] Evolution instance silme hatası:', evoErr.message);
+      }
+    }
 
     // Kullanıcıya ait tablolar var mı kontrol et (admin kullanıcılarda yoktur)
     const tableCheck = await pool.query(

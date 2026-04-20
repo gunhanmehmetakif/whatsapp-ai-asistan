@@ -138,6 +138,7 @@ const supportRoutes = require('./routes/support');
 const pushRoutes = require('./routes/push');
 const ordersRoutes = require('./routes/orders');
 const ticketsRoutes = require('./routes/tickets');
+const evolutionWebhookRoutes = require('./routes/evolutionWebhook');
 const { verifyToken } = require('./middleware/auth');
 const NotificationService = require('./services/NotificationService');
 
@@ -265,6 +266,7 @@ app.use('/api/messages/webhook', webhookLimiter);
 app.use('/api/orders/incoming', webhookLimiter);
 app.use('/api/orders/webhook', webhookLimiter);
 app.use('/api/tickets/incoming', webhookLimiter);
+app.use('/api/webhook/evolution', webhookLimiter);
 
 // KVKK: Tüm API route'larına genel rate limit (webhook'lardan SONRA — webhook kendi limiter'ını kullanır)
 app.use('/api', apiLimiter);
@@ -278,6 +280,7 @@ app.use('/api/support', supportRoutes);
 app.use('/api/push', pushRoutes);
 app.use('/api/orders', ordersRoutes);
 app.use('/api/tickets', ticketsRoutes);
+app.use('/api/webhook/evolution', evolutionWebhookRoutes);
 
 // ─── Bildirim Endpoint'leri ──────────────────────────────────────────────────
 

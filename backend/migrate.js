@@ -1014,6 +1014,30 @@ DO $$ DECLARE r RECORD; BEGIN
 END; $$;
 `,
 
+// ═══════════════════════════════════════════════════════════════════════════
+// 19. EVOLUTION API — phone_numbers'a instance bilgileri eklenir
+// ═══════════════════════════════════════════════════════════════════════════
+`
+ALTER TABLE phone_numbers ADD COLUMN IF NOT EXISTS evolution_instance_name VARCHAR(100);
+ALTER TABLE phone_numbers ADD COLUMN IF NOT EXISTS evolution_instance_key  VARCHAR(255);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_phone_numbers_evolution_instance ON phone_numbers(evolution_instance_name) WHERE evolution_instance_name IS NOT NULL;
+`,
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 20. EVOLUTION API — users'a max_evolution_lines limiti eklenir
+// ═══════════════════════════════════════════════════════════════════════════
+`
+ALTER TABLE users ADD COLUMN IF NOT EXISTS max_evolution_lines INTEGER DEFAULT 1;
+`,
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 21. phone_numbers.webhook — NOT NULL kısıtını kaldır (evolution_qr hatlarda
+//     webhook URL gerekmez; NULL bırakılabilir).
+// ═══════════════════════════════════════════════════════════════════════════
+`
+ALTER TABLE phone_numbers ALTER COLUMN webhook DROP NOT NULL;
+`,
+
 ];
 
 async function runMigrations() {

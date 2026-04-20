@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { ArrowLeft, RefreshCw, X, Wifi } from 'lucide-react';
+import { ArrowLeft, RefreshCw, X, Wifi, Plus } from 'lucide-react';
 import api from '../../../config/api';
 import { useSocket } from '../../../context/SocketContext';
 
@@ -133,36 +133,123 @@ function QrModal({ phoneId, phoneName, initialQr, onClose }) {
   );
 }
 
+// ─── Yeni Hat Formu ───────────────────────────────────────────────────────
+
+function AddPhoneModal({ onClose, onCreated }) {
+  const [name, setName]       = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError]     = useState('');
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (!name.trim()) { setError('Hat adı gerekli'); return; }
+    setLoading(true);
+    setError('');
+    try {
+      const res = await api.post('/messages/phone-numbers', { name: name.trim() });
+      onCreated(res.data);
+    } catch (err) {
+      setError(err?.response?.data?.error || 'Hat oluşturulamadı');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
+      <div className="bg-white dark:bg-d-panel rounded-2xl shadow-2xl p-6 w-80 flex flex-col gap-4">
+        <div className="flex items-center justify-between">
+          <h3 className="font-semibold text-gray-900 dark:text-d-text">Yeni Hat Ekle</h3>
+          <button onClick={onClose} className="p-1 rounded-full hover:bg-gray-100 dark:hover:bg-white/10">
+            <X className="w-5 h-5 text-gray-500 dark:text-d-muted" />
+          </button>
+        </div>
+        <form onSubmit={handleSubmit} className="flex flex-col gap-3">
+          <input
+            type="text"
+            placeholder="Hat adı (örn. İş Hattı)"
+            value={name}
+            onChange={e => setName(e.target.value)}
+            className="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-d-border bg-white dark:bg-d-search text-gray-900 dark:text-d-text text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+          />
+          {error && <p className="text-xs text-red-500">{error}</p>}
+          <div className="flex gap-2">
+            <button type="button" onClick={onClose} className="flex-1 py-2 rounded-xl bg-gray-100 dark:bg-white/10 text-gray-700 dark:text-d-text text-sm font-medium">İptal</button>
+            <button type="submit" disabled={loading} className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-sm font-medium">
+              {loading ? 'Oluşturuluyor...' : 'Oluştur ve QR Al'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+// ─── Force QR Onay Dialogu ───────────────────────────────────────────────
+
+function ConfirmForceQRDialog({ phoneName, onConfirm, onCancel }) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
+      <div className="bg-white dark:bg-d-panel rounded-2xl shadow-2xl p-6 w-80 flex flex-col gap-4">
+        <h3 className="font-semibold text-gray-900 dark:text-d-text">Hat Bağlı</h3>
+        <p className="text-sm text-gray-600 dark:text-d-muted">
+          <strong>{phoneName}</strong> hattı zaten bağlı. Yeni QR almak mevcut bağlantıyı kesecek. Devam etmek istiyor musunuz?
+        </p>
+        <div className="flex gap-2">
+          <button onClick={onCancel} className="flex-1 py-2 rounded-xl bg-gray-100 dark:bg-white/10 text-gray-700 dark:text-d-text text-sm font-medium">İptal</button>
+          <button onClick={onConfirm} className="flex-1 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-sm font-medium">Evet, Devam Et</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ─── Ana Panel ────────────────────────────────────────────────────────────
 
-const PhoneNumbersPanel = ({ setViewMode, phoneNumbers }) => {
-  const [loadingId, setLoadingId] = useState(null);
-  const [qrModal, setQrModal] = useState(null); // { phoneId, phoneName, qr }
-  const [toast, setToast] = useState(null);
+const PhoneNumbersPanel = ({ setViewMode, phoneNumbers, onPhonesChanged }) => {
+  const [loadingId, setLoadingId]         = useState(null);
+  const [qrModal, setQrModal]             = useState(null); // { phoneId, phoneName, qr }
+  const [toast, setToast]                 = useState(null);
+  const [showAddModal, setShowAddModal]   = useState(false);
+  const [confirmForce, setConfirmForce]   = useState(null); // { phone }
 
   const showToast = (msg, type = 'info') => {
     setToast({ msg, type });
     setTimeout(() => setToast(null), 3000);
   };
 
-  const handleReconnect = async (phone) => {
+  const handleReconnect = async (phone, force = false) => {
     setLoadingId(phone.id);
     try {
-      const res = await api.post(`/messages/phone-numbers/${phone.id}/reconnect`);
-      const { connected, qr } = res.data;
+      const url = force
+        ? `/messages/phone-numbers/${phone.id}/reconnect?force=true`
+        : `/messages/phone-numbers/${phone.id}/reconnect`;
+      const res = await api.post(url);
+      const { connected, qr, warning } = res.data;
 
-      if (connected) {
+      if (connected && warning) {
+        // Hat bağlı ama force değil → confirm dialog
+        setConfirmForce({ phone });
+      } else if (connected) {
         showToast('Hat zaten bağlı', 'success');
       } else if (qr) {
         setQrModal({ phoneId: phone.id, phoneName: phone.name, qr });
       } else {
-        showToast('QR alınamadı, n8n yanıtını kontrol edin', 'error');
+        showToast('QR alınamadı', 'error');
       }
     } catch (err) {
       showToast(err?.response?.data?.error || 'Bağlantı isteği başarısız', 'error');
     } finally {
       setLoadingId(null);
     }
+  };
+
+  const handlePhoneCreated = (data) => {
+    setShowAddModal(false);
+    if (data.qr) {
+      setQrModal({ phoneId: data.phone_number_id, phoneName: 'Yeni Hat', qr: data.qr });
+    }
+    if (onPhonesChanged) onPhonesChanged();
   };
 
   const evolutionPhones = phoneNumbers.filter(p => p.connection_type === 'evolution_qr');
@@ -177,6 +264,16 @@ const PhoneNumbersPanel = ({ setViewMode, phoneNumbers }) => {
           onClose={() => setQrModal(null)}
         />
       )}
+      {showAddModal && (
+        <AddPhoneModal onClose={() => setShowAddModal(false)} onCreated={handlePhoneCreated} />
+      )}
+      {confirmForce && (
+        <ConfirmForceQRDialog
+          phoneName={confirmForce.phone.name}
+          onConfirm={() => { setConfirmForce(null); handleReconnect(confirmForce.phone, true); }}
+          onCancel={() => setConfirmForce(null)}
+        />
+      )}
 
       <section className="flex flex-col h-full">
         {/* Header */}
@@ -187,10 +284,17 @@ const PhoneNumbersPanel = ({ setViewMode, phoneNumbers }) => {
           >
             <ArrowLeft className="w-5 h-5 text-gray-600 dark:text-d-muted" />
           </button>
-          <div className="flex items-center gap-2">
-            <Wifi className="w-5 h-5 text-emerald-600" />
-            <h1 className="text-xl font-bold text-gray-900 dark:text-d-text">WhatsApp Hatları</h1>
+          <div className="flex items-center gap-2 flex-1 min-w-0">
+            <Wifi className="w-5 h-5 text-emerald-600 shrink-0" />
+            <h1 className="text-xl font-bold text-gray-900 dark:text-d-text truncate">WhatsApp Hatları</h1>
           </div>
+          <button
+            onClick={() => setShowAddModal(true)}
+            className="shrink-0 flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium transition-colors"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Yeni Hat
+          </button>
         </header>
 
         {/* Liste */}
@@ -248,7 +352,7 @@ const PhoneNumbersPanel = ({ setViewMode, phoneNumbers }) => {
                   {/* Bağlan butonu */}
                   {canReconnect && (
                     <button
-                      onClick={() => handleReconnect(phone)}
+                      onClick={() => handleReconnect(phone, false)}
                       disabled={isLoading}
                       className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-medium transition-colors"
                     >

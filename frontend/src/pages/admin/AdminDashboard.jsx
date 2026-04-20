@@ -22,6 +22,7 @@ const AdminDashboard = () => {
     phoneName: 'Ana Hat',
     phoneWebhook: '',
     phoneConnectionType: 'whatsapp_business',
+    maxEvolutionLines: 1,
   });
   const [createUserError, setCreateUserError] = useState('');
   const [createdUserCredentials, setCreatedUserCredentials] = useState(null);
@@ -103,7 +104,7 @@ const AdminDashboard = () => {
       // Kullanıcı oluşturuldu, credentials'ı göster
       setCreatedUserCredentials(response.data.credentials);
       const defaultModules = availableModules.filter(m => m.is_default).map(m => m.id);
-      setNewUserData({ fullName: '', email: '', tel: '', role: 'user', modules: defaultModules, phoneName: 'Ana Hat', phoneWebhook: '', phoneConnectionType: 'whatsapp_business' });
+      setNewUserData({ fullName: '', email: '', tel: '', role: 'user', modules: defaultModules, phoneName: 'Ana Hat', phoneWebhook: '', phoneConnectionType: 'whatsapp_business', maxEvolutionLines: 1 });
       
       // Listeyi yenile
       loadUsers();
@@ -235,6 +236,20 @@ const AdminDashboard = () => {
                       <option value="evolution_qr">📷 Evolution QR</option>
                     </select>
                   </div>
+                  {newUserData.phoneConnectionType === 'evolution_qr' && (
+                    <div className="mb-3">
+                      <label className="form-label">Maksimum Evolution Hat Sayısı</label>
+                      <input
+                        type="number"
+                        className="form-control"
+                        min="1"
+                        max="20"
+                        value={newUserData.maxEvolutionLines}
+                        onChange={(e) => setNewUserData({ ...newUserData, maxEvolutionLines: parseInt(e.target.value) || 1 })}
+                      />
+                      <small className="text-muted">Kullanıcının ekleyebileceği Evolution QR hat limiti.</small>
+                    </div>
+                  )}
                   <div className="mb-3">
                     <label className="form-label">Rol</label>
                     <select className="form-select" value={newUserData.role} onChange={(e) => setNewUserData({ ...newUserData, role: e.target.value })}>

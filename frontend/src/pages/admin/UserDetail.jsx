@@ -15,7 +15,7 @@ const UserDetail = () => {
 
   // Düzenleme formu
   const [editForm, setEditForm] = useState({
-    fullName: '', email: '', tel: '', role: 'user', isActive: true, modules: [],
+    fullName: '', email: '', tel: '', role: 'user', isActive: true, modules: [], maxEvolutionLines: 1,
   });
 
   // Modül listesi
@@ -75,6 +75,7 @@ const UserDetail = () => {
         role: user.role || 'user',
         isActive: user.is_active,
         modules: Array.isArray(user.modules) ? [...user.modules] : [],
+        maxEvolutionLines: user.max_evolution_lines ?? 1,
       });
     } catch (err) {
       console.error('Load user error:', err);
@@ -122,6 +123,7 @@ const UserDetail = () => {
         tel: editForm.tel,
         role: editForm.role,
         is_active: editForm.isActive,
+        max_evolution_lines: editForm.maxEvolutionLines,
       });
 
       if (editForm.role !== 'admin') {
@@ -334,6 +336,22 @@ const UserDetail = () => {
                       </div>
                     </div>
                   </div>
+
+                  {/* Evolution hat limiti */}
+                  {editForm.role !== 'admin' && (
+                    <div className="mb-3">
+                      <label className="form-label">Maks. Evolution QR Hat</label>
+                      <input
+                        type="number"
+                        className="form-control"
+                        min="0"
+                        max="20"
+                        value={editForm.maxEvolutionLines}
+                        onChange={(e) => setEditForm({ ...editForm, maxEvolutionLines: parseInt(e.target.value) || 0 })}
+                      />
+                      <small className="text-muted">Kullanıcının ekleyebileceği Evolution QR hat sayısı.</small>
+                    </div>
+                  )}
 
                   {/* Modül erişimi */}
                   {editForm.role !== 'admin' && availableModules.length > 0 && (

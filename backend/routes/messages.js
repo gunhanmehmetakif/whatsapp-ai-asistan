@@ -13,6 +13,9 @@ const storageService = require('../services/storageService');
 const { getUserDEK, encryptText, decryptText, encryptJSON, decryptJSON, encryptFile, decryptFile } = require('../utils/encryption');
 const { logFromRequest, ACTIONS } = require('../utils/auditLogger');
 const { validateWebhookUrl, validateWebhookUrlStrict } = require('../utils/webhookValidator');
+const evolutionService = require('../services/evolutionService');
+const { processIncomingMessage } = require('../services/incomingMessageProcessor');
+const { generateApiKey } = require('../utils/generators');
 
 // ─── Webhook Yardımcı Fonksiyonları ───
 
@@ -145,6 +148,65 @@ async function callWebhook(webhookUrl, payload, messageId, userId) {
 }
 
 /**
+ * Evolution API üzerinden mesaj / dosya gönderir.
+ * Sadece connection_type='evolution_qr' hatlar için çağrılır.
+ */
+async function sendViaEvolution(phone, payload, messageId, userId) {
+  const { evolution_instance_name: instance, evolution_instance_key: instanceKey } = phone;
+
+  if (!instance || !instanceKey) {
+    console.warn(`[sendViaEvolution] Instance bilgisi eksik — phone_id=${phone.id}`);
+    if (messageId) {
+      await pool.query(
+        `UPDATE "${userId}_chat" SET mesaj_durumu = 'failed', webhook_error = $1 WHERE id = $2`,
+        ['Evolution instance henüz yapılandırılmamış', messageId]
+      );
+    }
+    return { success: false, whatsappMessageId: null, mesaj_durumu: 'failed', webhookError: 'Evolution instance henüz yapılandırılmamış' };
+  }
+
+  // session_id → WhatsApp numarası (remoteJid olarak gönderilir)
+  const number       = payload.session_id;
+  const message_type = payload.message_type || 'text';
+
+  try {
+    let waId = null;
+
+    if (message_type === 'text') {
+      waId = await evolutionService.sendText(instance, instanceKey, number, payload.message_content, payload.context_message_id || null);
+    } else if (message_type === 'audio') {
+      waId = await evolutionService.sendAudio(instance, instanceKey, number, payload.file_base64);
+    } else if (['image', 'video', 'file'].includes(message_type)) {
+      const mediatype = message_type === 'file' ? 'document' : message_type;
+      const media     = payload.file_base64 || payload.file_url;
+      waId = await evolutionService.sendMedia(instance, instanceKey, number, mediatype, media, payload.file_name || '', payload.message_content || '');
+    } else {
+      // Desteklenmeyen tip → text olarak dene
+      waId = await evolutionService.sendText(instance, instanceKey, number, payload.message_content || '');
+    }
+
+    if (messageId) {
+      await pool.query(
+        `UPDATE "${userId}_chat" SET whatsapp_message_id = $1, mesaj_durumu = 'sent' WHERE id = $2`,
+        [waId, messageId]
+      );
+    }
+    return { success: true, whatsappMessageId: waId, mesaj_durumu: 'sent', webhookError: null };
+
+  } catch (err) {
+    console.error(`[sendViaEvolution] Hata (user=${userId}, msg=${messageId}):`, err.message);
+    const isTimeout = err.code === 'ECONNABORTED' || err.message?.includes('timeout');
+    if (messageId && !isTimeout) {
+      await pool.query(
+        `UPDATE "${userId}_chat" SET mesaj_durumu = 'failed', webhook_error = $1 WHERE id = $2`,
+        [err.message, messageId]
+      );
+    }
+    return { success: false, whatsappMessageId: null, mesaj_durumu: isTimeout ? null : 'failed', webhookError: isTimeout ? null : err.message, isTimeout };
+  }
+}
+
+/**
  * phone_number_id doğrulama yardımcısı
  * Verilen değeri integer olarak parse eder ve kullanıcıya ait olduğunu doğrular.
  * @returns {{ valid: boolean, phoneNumberId: number|null, error: string|null }}
@@ -235,361 +297,49 @@ router.post('/incoming', verifyWebhookKey, [
     return res.status(400).json({ error: errors.array()[0].msg });
   }
 
-  // Kullanıcı kimliği API key'den gelir (middleware tarafından set edilir)
-  const kullancı_id = req.webhookUser.id;
+  const kullancı_id    = req.webhookUser.id;
   const phone_number_id = req.webhookUser.phone_number_id;
 
   const {
     session_id, mesaj_id, message_content,
     file_base64, file_url, file_name, file_type, context_id,
-    latitude, longitude, location_name
+    latitude, longitude, location_name,
   } = req.body;
-  // WhatsApp 'document' → sistemde 'file' olarak normalize et
-  const message_type = req.body.message_type === 'document' ? 'file' : req.body.message_type;
-  // Gönderici tipi:
-  //   'customer' — müşteriden gelen mesaj (default)
-  //   'ai'       — n8n AI bot cevabı, giden
-  //   'self'     — Evolution QR hatlarda telefondan/Telegram'dan gönderilmiş mesaj, giden
-  const rawSenderType = req.body.sender_type;
-  const senderType = (rawSenderType === 'ai' || rawSenderType === 'self') ? rawSenderType : 'customer';
-  const direction  = senderType === 'customer' ? 'in' : 'out';
-  const mesajDurumu = senderType === 'customer' ? 'delivered' : 'sent';
 
-  if (senderType === 'self') {
+  const message_type  = req.body.message_type === 'document' ? 'file' : req.body.message_type;
+  const rawSenderType = req.body.sender_type;
+
+  if (rawSenderType === 'self') {
     const logId = session_id ? session_id.replace(/.(?=.{4})/g, '*') : '???';
-    console.log(`📱 [self] Telefondan gönderilen mesaj alındı — session: ${logId}, hat: ${req.webhookUser.phone_number_id}, tür: ${message_type}`);
+    console.log(`📱 [self] Telefondan gönderilen mesaj — session: ${logId}, hat: ${phone_number_id}`);
   }
 
-  // Konum mesajı için lat/lng zorunlu
   if (message_type === 'location' && (latitude == null || longitude == null)) {
     return res.status(400).json({ error: 'Konum mesajı için latitude ve longitude gereklidir' });
   }
 
   try {
-    // Kullanıcı varlığı API key middleware'i tarafından doğrulandı
+    const io     = req.app.get('io');
+    const result = await processIncomingMessage(pool, io, req.app, kullancı_id, phone_number_id, {
+      session_id,
+      message_type,
+      message_content,
+      sender_type:    rawSenderType,
+      mesaj_id,
+      context_id,
+      file_base64,
+      file_url,
+      file_name,
+      file_type,
+      latitude,
+      longitude,
+      location_name,
+    }, req.webhookUser.phone_name || null);
 
-    // People tablosunda kişi var mı kontrol et (session_id + phone_number_id ile)
-    const peopleCheck = await pool.query(
-      `SELECT id, is_blocked FROM "${kullancı_id}_people" WHERE session_id = $1 AND phone_number_id = $2`,
-      [session_id, phone_number_id]
-    );
+    if (result.blocked)   return res.status(403).json({ error: 'Bu kişi engellenmiş, mesaj kabul edilmedi.' });
+    if (result.duplicate) return res.status(200).json({ success: true, message: 'Mesaj zaten mevcut, tekrar kaydedilmedi' });
 
-    // Engelleme kontrolü - eğer kişi engellenmiş ise mesaj kabul etme
-    if (peopleCheck.rows.length > 0 && peopleCheck.rows[0].is_blocked === true) {
-      const logId = session_id.replace(/.(?=.{4})/g, '*');
-      console.log(`🚫 Engellenmiş kişiden mesaj engellendi: ${logId}`);
-      return res.status(403).json({ error: 'Bu kişi engellenmiş, mesaj kabul edilmedi.' });
-    }
-
-    let personId;
-    if (peopleCheck.rows.length === 0) {
-      // Yeni kişi ekle (session_id + phone_number_id)
-      const insertCols = senderType === 'customer'
-        ? `(session_id, phone_number_id, last_message_at)`
-        : `(session_id, phone_number_id)`;
-      const newPerson = await pool.query(
-        `INSERT INTO "${kullancı_id}_people" ${insertCols}
-         VALUES ($1, $2${senderType === 'customer' ? ', NOW()' : ''}) RETURNING id`,
-        [session_id, phone_number_id]
-      );
-      personId = newPerson.rows[0].id;
-    } else {
-      personId = peopleCheck.rows[0].id;
-      if (senderType === 'customer') {
-        await pool.query(
-          `UPDATE "${kullancı_id}_people" SET last_message_at = NOW(), updated_at = NOW() WHERE id = $1`,
-          [personId]
-        );
-      } else {
-        await pool.query(
-          `UPDATE "${kullancı_id}_people" SET updated_at = NOW() WHERE id = $1`,
-          [personId]
-        );
-      }
-    }
-
-    let fileId = null;
-    let fileInfo = null;
-
-    // KVKK: Şifreleme anahtarını al (dosya + mesaj şifreleme için gerekli)
-    const dek = await getUserDEK(pool, kullancı_id);
-
-    // Dosya işleme (base64 veya URL)
-    if ((file_base64 || file_url) && (message_type === 'image' || message_type === 'file' || message_type === 'video' || message_type === 'audio' || message_type === 'sticker')) {
-      try {
-        let fileBuffer;
-        let fileName = file_name || 'file';
-        let mimeType = file_type || 'application/octet-stream';
-        
-        // Base64'den decode et
-        if (file_base64) {
-          console.log('🔄 Base64 decode ediliyor... Uzunluk:', file_base64.length);
-          fileBuffer = Buffer.from(file_base64, 'base64');
-          console.log('✅ Dosya decode edildi. Boyut:', fileBuffer.length, 'bytes');
-        } 
-        // URL'den indir
-        else if (file_url) {
-          console.log('🔄 URL\'den indiriliyor...');
-          const response = await axios.get(file_url, { 
-            responseType: 'arraybuffer',
-            timeout: 30000 
-          });
-          fileBuffer = Buffer.from(response.data);
-          console.log('✅ Dosya indirildi. Boyut:', fileBuffer.length, 'bytes');
-        }
-        
-        // 100MB limit kontrolü (WhatsApp maksimum dosya boyutu)
-        const MAX_SIZE = 100 * 1024 * 1024; // 100MB
-        if (fileBuffer && fileBuffer.length > MAX_SIZE) {
-          console.log('❌ Dosya çok büyük:', (fileBuffer.length / 1024 / 1024).toFixed(2), 'MB');
-          return res.status(413).json({ 
-            error: 'Dosya boyutu 100MB\'dan büyük olamaz',
-            file_size: fileBuffer.length,
-            max_size: MAX_SIZE
-          });
-        }
-
-        if (fileBuffer) {
-          // Dosya adı ve uzantı belirleme
-          const ext = path.extname(fileName) || '.dat';
-          const timestamp = Date.now();
-          const { v4: uuidv4 } = require('uuid');
-          const uuid = uuidv4();
-          const diskFileName = `${timestamp}_${uuid}${ext}`;
-          const storagePath = `uploads/${kullancı_id}/${diskFileName}`;
-          
-          // KVKK: Dosyayı şifrele → R2'ye yükle
-          const encryptedBuffer = encryptFile(fileBuffer, dek);
-          await storageService.upload(storagePath, encryptedBuffer, mimeType);
-          
-          // File ID oluştur
-          fileId = `${timestamp}_${uuid}`;
-
-          // Files tablosuna kaydet (message_id sonra güncellenecek)
-          // KVKK: Dosya adını şifrele
-          const encOriginalName = encryptText(fileName, dek);
-          const fileResult = await pool.query(
-            `INSERT INTO "${kullancı_id}_files" 
-             (file_id, file_name, original_name, file_size, file_type, file_ext, storage_path) 
-             VALUES ($1, $2, $3, $4, $5, $6, $7) 
-             RETURNING *`,
-            [
-              fileId,
-              diskFileName,
-              encOriginalName,
-              fileBuffer.length,
-              mimeType,
-              ext.substring(1),
-              storagePath
-            ]
-          );
-
-          fileInfo = fileResult.rows[0];
-        }
-
-      } catch (fileError) {
-        console.error('File processing error:', fileError.message);
-        // Dosya hatası olursa sadece text mesaj olarak kaydet
-      }
-    }
-
-    // Mesajı chat tablosuna kaydet (in = gelen)
-    // ON CONFLICT: aynı whatsapp_message_id tekrar gelirse sessizce geç
-
-    // Reply: context_id ile yanıtlanan mesajı bul
-    let repliedToId = null;
-    let repliedToSnapshot = null;
-    if (context_id) {
-      const repliedMsg = await pool.query(
-        `SELECT id, direction, mesaj, mesaj_turu, file_id, sender_type FROM "${kullancı_id}_chat" WHERE whatsapp_message_id = $1`,
-        [context_id]
-      );
-      if (repliedMsg.rows.length > 0) {
-        const orig = repliedMsg.rows[0];
-        repliedToId = orig.id;
-        repliedToSnapshot = {
-          direction: orig.direction,
-          sender_type: orig.sender_type,
-          mesaj: decryptText(orig.mesaj, dek),
-          mesaj_turu: orig.mesaj_turu,
-          file_id: orig.file_id || null,
-        };
-      }
-    }
-
-    // Konum mesajı için metadata oluştur
-    let resolvedLocationName = location_name || null;
-    if (message_type === 'location' && !resolvedLocationName) {
-      try {
-        const geoRes = await axios.get(
-          `https://nominatim.openstreetmap.org/reverse?format=json&lat=${parseFloat(latitude)}&lon=${parseFloat(longitude)}`,
-          {
-            headers: { 'User-Agent': 'KodboxChat/1.0 (contact@kodbox.com.tr)' },
-            timeout: 4000
-          }
-        );
-        resolvedLocationName = geoRes.data?.display_name || null;
-      } catch (geoErr) {
-        console.warn('[Nominatim] Reverse geocoding başarısız, koordinatlar kaydediliyor:', geoErr.message);
-      }
-    }
-    const msgMetadata = message_type === 'location'
-      ? { latitude: parseFloat(latitude), longitude: parseFloat(longitude), location_name: resolvedLocationName }
-      : null;
-
-    // KVKK: Hassas verileri şifrele
-    const encMesaj = encryptText(message_content || null, dek);
-    const encMetadata = msgMetadata ? encryptJSON(msgMetadata, dek) : '{}';
-    const encSnapshot = repliedToSnapshot ? encryptJSON(repliedToSnapshot, dek) : null;
-
-    const chatResult = await pool.query(
-      `INSERT INTO "${kullancı_id}_chat" (person_id, direction, mesaj_turu, mesaj, file_id, mesaj_durumu, whatsapp_message_id, replied_to_id, replied_to_snapshot, metadata, sender_type, zaman)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW())
-       ON CONFLICT (whatsapp_message_id) DO NOTHING
-       RETURNING *`,
-      [personId, direction, message_type, encMesaj, fileId, mesajDurumu, mesaj_id || null, repliedToId, encSnapshot, encMetadata, senderType]
-    );
-
-    // Mesaj zaten varsa (duplicate) erken dön
-    if (!chatResult.rows[0]) {
-      return res.status(200).json({ success: true, message: 'Mesaj zaten mevcut, tekrar kaydedilmedi' });
-    }
-
-    const newMessage = chatResult.rows[0];
-
-    // Gelen mesajda (direction='in') people.unread_count artır (Migration 13+)
-    if (direction === 'in') {
-      try {
-        await pool.query(
-          `UPDATE "${kullancı_id}_people" SET unread_count = unread_count + 1 WHERE id = $1`,
-          [personId]
-        );
-      } catch { /* kolon yoksa sessizce geç */ }
-    }
-
-    // Files tablosunda message_id güncelle
-    if (fileId) {
-      await pool.query(
-        `UPDATE "${kullancı_id}_files" SET message_id = $1 WHERE file_id = $2`,
-        [newMessage.id, fileId]
-      );
-    }
-
-    // Socket.IO ile kullanıcıya real-time bildirim gönder
-    const io = req.app.get('io');
-    const socketMessage = {
-      id: newMessage.id,
-      session_id: session_id,
-      phone_number_id: phone_number_id,
-      direction: newMessage.direction,
-      sender_type: newMessage.sender_type,
-      mesaj_turu: newMessage.mesaj_turu,
-      mesaj: message_content || null,
-      file_id: newMessage.file_id,
-      mesaj_durumu: newMessage.mesaj_durumu,
-      zaman: newMessage.zaman,
-      replied_to_id: newMessage.replied_to_id,
-      replied_to_snapshot: repliedToSnapshot,
-      metadata: msgMetadata || {},
-    };
-
-    // File bilgilerini mesajın içine flat ekle (original_name çözülmüş gönder)
-    if (fileInfo) {
-      socketMessage.file_name = fileInfo.file_name;
-      socketMessage.original_name = decryptText(fileInfo.original_name, dek);
-      socketMessage.file_size = fileInfo.file_size;
-      socketMessage.file_type = fileInfo.file_type;
-      socketMessage.file_ext = fileInfo.file_ext;
-      socketMessage.storage_path = fileInfo.storage_path;
-      socketMessage.uploaded_at = fileInfo.uploaded_at;
-    }
-
-    io.to(`user_${kullancı_id}`).emit('new_message', socketMessage);
-
-    // Bildirim sayacını güncelle ve socket ile yayınla
-    try {
-      const getNotificationCounts = req.app.get('getNotificationCounts');
-      if (getNotificationCounts) {
-        const counts = await getNotificationCounts(kullancı_id);
-        io.to(`user_${kullancı_id}`).emit('notification:count', counts);
-      }
-    } catch (notifErr) {
-      console.error('[Notification] Count emit error:', notifErr.message);
-    }
-
-    // DB bildirim kaydı oluştur (Faz 4 — NotificationService)
-    if (direction === 'in') {
-      try {
-        const ns = req.app.get('notifService');
-        if (ns) {
-          const title = `Yeni mesaj`;
-          const msgPreview = message_content
-            ? message_content.substring(0, 80) + (message_content.length > 80 ? '…' : '')
-            : message_type !== 'text' ? `[${message_type}]` : '';
-          await ns.create(kullancı_id, {
-            type: 'message',
-            severity: 'info',
-            title,
-            body: msgPreview || null,
-            metadata: { session_id, phone_number_id, message_id: newMessage.id, message_type },
-            actionUrl: `/chat/${session_id}`,
-            channels: ['in_app'],
-          });
-        }
-      } catch (nsErr) {
-        console.error('[NotificationService] Message notification error:', nsErr.message);
-      }
-    }
-    const room = io.sockets.adapter.rooms.get(`user_${kullancı_id}`);
-    const isOnline = room && room.size > 0;
-    if (!isOnline && senderType === 'customer') {
-      // Kişi adını bul → KVKK: şifreli name'i çöz
-      let senderName = session_id || 'Yeni mesaj';
-      try {
-        const nameRes = await pool.query(
-          `SELECT name FROM "${kullancı_id}_people" WHERE id = $1`,
-          [personId]
-        );
-        if (nameRes.rows[0]?.name) senderName = decryptText(nameRes.rows[0].name, dek);
-      } catch (_) {}
-
-      const pushBody =
-        message_type === 'text' ? (message_content || '').substring(0, 120)
-        : message_type === 'image' ? '📷 Fotoğraf'
-        : message_type === 'video' ? '🎥 Video'
-        : message_type === 'audio' ? '🎤 Sesli mesaj'
-        : message_type === 'location' ? '📍 Konum'
-        : message_type === 'sticker' ? '🎭 Sticker'
-        : '📎 Dosya';
-
-      // Hat adını ekle (birden fazla hat varsa)
-      let phoneLabel = '';
-      try {
-        const hatCount = await pool.query(
-          'SELECT COUNT(*) FROM phone_numbers WHERE user_id = $1 AND is_active = TRUE', [kullancı_id]
-        );
-        if (parseInt(hatCount.rows[0].count) > 1 && req.webhookUser.phone_name) {
-          phoneLabel = `[${req.webhookUser.phone_name}] `;
-        }
-      } catch (_) {}
-
-      sendPushToUser(kullancı_id, {
-        title: `${phoneLabel}${senderName}`,
-        body: pushBody,
-        tag: `msg-${session_id}-${phone_number_id}`,
-        url: '/',
-      }).catch(() => {});
-    }
-
-    res.status(201).json({
-      success: true,
-      message: 'Mesaj başarıyla alındı',
-      data: {
-        message: newMessage,
-        file: fileInfo
-      }
-    });
-
+    res.status(201).json({ success: true, message: 'Mesaj başarıyla alındı', data: result });
   } catch (error) {
     console.error('Incoming message error:', error.message);
     res.status(500).json({ error: 'Mesaj kaydedilemedi' });
@@ -928,14 +678,15 @@ router.post('/send', verifyToken, [
 
     // Hattın bilgilerini al
     const phoneResult = await pool.query(
-      'SELECT webhook, connection_type FROM phone_numbers WHERE id = $1 AND user_id = $2 AND is_active = TRUE',
+      'SELECT webhook, connection_type, evolution_instance_name, evolution_instance_key FROM phone_numbers WHERE id = $1 AND user_id = $2 AND is_active = TRUE',
       [phone_number_id, userId]
     );
     if (phoneResult.rows.length === 0) {
       return res.status(404).json({ error: 'Hat bulunamadı veya aktif değil' });
     }
-    const webhookUrl = phoneResult.rows[0].webhook;
-    const connectionType = phoneResult.rows[0].connection_type;
+    const phoneRow       = phoneResult.rows[0];
+    const webhookUrl     = phoneRow.webhook;
+    const connectionType = phoneRow.connection_type;
 
     // KVKK: Şifreleme anahtarını al
     const dek = await getUserDEK(pool, userId);
@@ -1024,7 +775,12 @@ router.post('/send', verifyToken, [
       timestamp: newMessage.zaman,
     });
 
-    const webhookResult = await callWebhook(webhookUrl, webhookPayload, newMessage.id, userId);
+    let webhookResult;
+    if (connectionType === 'evolution_qr') {
+      webhookResult = await sendViaEvolution(phoneRow, webhookPayload, newMessage.id, userId);
+    } else {
+      webhookResult = await callWebhook(webhookUrl, webhookPayload, newMessage.id, userId);
+    }
     if (webhookResult.mesaj_durumu) {
       newMessage.mesaj_durumu = webhookResult.mesaj_durumu;
     }
@@ -1033,12 +789,10 @@ router.post('/send', verifyToken, [
     }
 
     // KVKK: Outbound webhook audit log
-    if (webhookUrl) {
-      logFromRequest(req, ACTIONS.WEBHOOK_OUTBOUND, 'webhook', String(newMessage.id), {
-        type: 'text_send', success: webhookResult.success,
-        ...(webhookResult.webhookError && { error: webhookResult.webhookError })
-      });
-    }
+    logFromRequest(req, ACTIONS.WEBHOOK_OUTBOUND, 'webhook', String(newMessage.id), {
+      type: 'text_send', success: webhookResult.success,
+      ...(webhookResult.webhookError && { error: webhookResult.webhookError })
+    });
 
     // Socket.IO ile kullanıcının kendi client'ına da bildir (multi-device için)
     const io = req.app.get('io');
@@ -1490,14 +1244,15 @@ router.post('/upload', verifyToken, upload.single('file'), async (req, res) => {
   try {
     // Hattın bilgilerini al
     const phoneResult = await pool.query(
-      'SELECT webhook, connection_type FROM phone_numbers WHERE id = $1 AND user_id = $2 AND is_active = TRUE',
+      'SELECT webhook, connection_type, evolution_instance_name, evolution_instance_key FROM phone_numbers WHERE id = $1 AND user_id = $2 AND is_active = TRUE',
       [phone_number_id, userId]
     );
     if (phoneResult.rows.length === 0) {
       return res.status(404).json({ error: 'Hat bulunamadı veya aktif değil' });
     }
-    const connectionType = phoneResult.rows[0].connection_type;
-    const webhookUrl = phoneResult.rows[0].webhook;
+    const uploadPhoneRow  = phoneResult.rows[0];
+    const connectionType  = uploadPhoneRow.connection_type;
+    const webhookUrl      = uploadPhoneRow.webhook;
 
     // Kişi bilgilerini al (person_id + engel + 24h kont)
     const peopleResult = await pool.query(
@@ -1607,8 +1362,8 @@ router.post('/upload', verifyToken, upload.single('file'), async (req, res) => {
       [session_id, phone_number_id]
     );
 
-    // 5. Webhook'a gönder (varsa)
-    const fileBase64 = webhookUrl ? req.file.buffer.toString('base64') : null;
+    // 5. Gönder (evolution_qr veya n8n/webhook)
+    const fileBase64 = req.file.buffer.toString('base64');
 
     const webhookPayload = buildWebhookPayload({
       session_id,
@@ -1622,7 +1377,12 @@ router.post('/upload', verifyToken, upload.single('file'), async (req, res) => {
       timestamp: message.zaman,
     });
 
-    const webhookResult = await callWebhook(webhookUrl, webhookPayload, messageId, userId);
+    let webhookResult;
+    if (connectionType === 'evolution_qr') {
+      webhookResult = await sendViaEvolution(uploadPhoneRow, webhookPayload, messageId, userId);
+    } else {
+      webhookResult = await callWebhook(webhookUrl, webhookPayload, messageId, userId);
+    }
 
     // KVKK: Outbound webhook audit log
     if (webhookUrl) {
@@ -2641,10 +2401,12 @@ router.post('/phone-numbers/:id/reconnect', verifyToken, async (req, res) => {
   const phoneId = parseInt(req.params.id, 10);
   if (!phoneId) return res.status(400).json({ error: 'Geçersiz hat ID' });
 
+  const forceQr = req.query.force === 'true';
+
   try {
     const result = await pool.query(
-      `SELECT id, webhook, connection_type FROM phone_numbers
-       WHERE id = $1 AND user_id = $2 AND is_active = TRUE`,
+      `SELECT id, webhook, connection_type, evolution_instance_name, evolution_instance_key
+       FROM phone_numbers WHERE id = $1 AND user_id = $2 AND is_active = TRUE`,
       [phoneId, req.user.id]
     );
 
@@ -2652,41 +2414,107 @@ router.post('/phone-numbers/:id/reconnect', verifyToken, async (req, res) => {
       return res.status(404).json({ error: 'Hat bulunamadı' });
     }
 
-    const { webhook, connection_type } = result.rows[0];
+    const phone = result.rows[0];
 
-    if (connection_type !== 'evolution_qr') {
+    if (phone.connection_type !== 'evolution_qr') {
       return res.status(400).json({ error: 'Bu hat QR bağlantı tipinde değil' });
     }
 
-    if (!webhook) {
-      return res.status(400).json({ error: 'Hat webhook URL tanımlı değil' });
+    // Evolution instance yoksa oluştur
+    if (!phone.evolution_instance_name) {
+      const instanceName = `user${req.user.id}_hat${phoneId}`;
+      const { apikey }   = await evolutionService.createInstance(instanceName);
+      await evolutionService.setWebhook(instanceName);
+      await pool.query(
+        `UPDATE phone_numbers SET evolution_instance_name = $1, evolution_instance_key = $2 WHERE id = $3`,
+        [instanceName, apikey, phoneId]
+      );
+      phone.evolution_instance_name = instanceName;
+      phone.evolution_instance_key  = apikey;
     }
 
-    // n8n webhook'una connect isteği gönder
-    const evoRes = await axios.post(webhook, { action: 'connect' }, {
-      timeout: 30000,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    const instanceName = phone.evolution_instance_name;
 
-    // n8n'den gelen yanıt dizi içinde gelebilir
-    const data = Array.isArray(evoRes.data) ? evoRes.data[0] : evoRes.data;
-    const inner = data?.data || data;
-
-    // Zaten bağlı
-    if (inner?.instance?.state === 'open') {
-      return res.json({ connected: true });
+    // Bağlantı durumu kontrol
+    const state = await evolutionService.getConnectionState(instanceName);
+    if (state === 'open' && !forceQr) {
+      return res.json({ connected: true, warning: 'Hat zaten bağlı. Yeni QR almak bağlantıyı kesecek.' });
     }
 
-    // QR kodu
-    if (inner?.base64) {
-      return res.json({ connected: false, qr: inner.base64 });
-    }
+    // QR al
+    const qr = await evolutionService.getQR(instanceName);
+    return res.json({ connected: false, qr });
 
-    // Beklenmedik yanıt
-    return res.json({ connected: false, qr: null });
   } catch (error) {
     console.error('Reconnect error:', error.message);
-    res.status(500).json({ error: 'Bağlantı isteği gönderilemedi' });
+    res.status(500).json({ error: 'Bağlantı isteği gönderilemedi: ' + error.message });
+  }
+});
+
+/**
+ * POST /api/messages/phone-numbers
+ * Kullanıcı kendi evolution_qr hattını ekler.
+ * max_evolution_lines limiti kontrol edilir.
+ */
+router.post('/phone-numbers', verifyToken, [
+  body('name').trim().notEmpty().withMessage('Hat adı gerekli').isLength({ max: 100 }),
+], async (req, res) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    return res.status(400).json({ error: errors.array()[0].msg });
+  }
+
+  const userId = req.user.id;
+  const { name } = req.body;
+
+  try {
+    // Kullanıcı limitini kontrol et
+    const limitRes = await pool.query(
+      'SELECT max_evolution_lines FROM users WHERE id = $1', [userId]
+    );
+    const maxLines   = limitRes.rows[0]?.max_evolution_lines ?? 1;
+    const countRes   = await pool.query(
+      `SELECT COUNT(*) FROM phone_numbers WHERE user_id = $1 AND connection_type = 'evolution_qr'`,
+      [userId]
+    );
+    const currentCount = parseInt(countRes.rows[0].count);
+    if (currentCount >= maxLines) {
+      return res.status(403).json({ error: `Hat limitine ulaşıldı (maksimum ${maxLines})` });
+    }
+
+    // API key üret ve hat oluştur
+    const { apiKey, apiKeyHash, apiKeyPrefix } = generateApiKey();
+    const phoneInsert = await pool.query(
+      `INSERT INTO phone_numbers (user_id, name, connection_type, api_key_hash, api_key_prefix)
+       VALUES ($1, $2, 'evolution_qr', $3, $4) RETURNING id`,
+      [userId, name, apiKeyHash, apiKeyPrefix]
+    );
+    const newPhoneId   = phoneInsert.rows[0].id;
+    const instanceName = `user${userId}_hat${newPhoneId}`;
+
+    // Evolution instance oluştur
+    const { apikey: instanceKey } = await evolutionService.createInstance(instanceName);
+    await evolutionService.setWebhook(instanceName);
+
+    await pool.query(
+      `UPDATE phone_numbers SET evolution_instance_name = $1, evolution_instance_key = $2 WHERE id = $3`,
+      [instanceName, instanceKey, newPhoneId]
+    );
+
+    // QR al
+    const qr = await evolutionService.getQR(instanceName);
+
+    res.status(201).json({
+      success: true,
+      phone_number_id: newPhoneId,
+      connected: false,
+      qr,
+      apiKey,
+      apiKeyPrefix,
+    });
+  } catch (error) {
+    console.error('Phone create error:', error.message);
+    res.status(500).json({ error: 'Hat oluşturulamadı: ' + error.message });
   }
 });
 
