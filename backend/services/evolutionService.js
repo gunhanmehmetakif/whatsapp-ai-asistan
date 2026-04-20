@@ -11,8 +11,10 @@ const GKEY = () => {
   return k;
 };
 const WH_URL = () => {
-  const base = process.env.BACKEND_URL;
-  if (!base) throw new Error('BACKEND_URL tanımlı değil — Evolution webhook URL üretilemiyor');
+  // Tercih: BACKEND_URL. Yoksa FRONTEND_URL (Nginx /api → backend proxy'si yapıyor
+  // olduğundan domain genellikle aynıdır).
+  const base = process.env.BACKEND_URL || process.env.FRONTEND_URL;
+  if (!base) throw new Error('BACKEND_URL veya FRONTEND_URL tanımlı değil — Evolution webhook URL üretilemiyor');
   return `${base.replace(/\/+$/, '')}/api/webhook/evolution`;
 };
 
