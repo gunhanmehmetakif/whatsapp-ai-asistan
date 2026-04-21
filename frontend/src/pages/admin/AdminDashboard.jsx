@@ -30,6 +30,11 @@ const AdminDashboard = () => {
   // Modül listesi (backend'den)
   const [availableModules, setAvailableModules] = useState([]);
 
+  // Sistem ayarları state
+  const [settings, setSettings] = useState({ evolution_debug_mirror_all: false });
+  const [settingsLoading, setSettingsLoading] = useState(false);
+  const [settingsSaving, setSettingsSaving] = useState(null); // key string veya null
+
   // Audit log state
   const [auditLogs, setAuditLogs] = useState([]);
   const [auditLoading, setAuditLoading] = useState(false);
@@ -186,7 +191,37 @@ const AdminDashboard = () => {
 
   useEffect(() => {
     if (activeSection === 'audit-logs') loadAuditLogs();
+    if (activeSection === 'settings') loadSettings();
   }, [activeSection]);
+
+  const loadSettings = async () => {
+    setSettingsLoading(true);
+    try {
+      const response = await api.get('/admin/system-settings');
+      const map = {};
+      for (const row of response.data) map[row.key] = row.value;
+      setSettings(prev => ({ ...prev, ...map }));
+    } catch (error) {
+      console.error('Settings load error:', error);
+    } finally {
+      setSettingsLoading(false);
+    }
+  };
+
+  const saveSetting = async (key, value) => {
+    setSettingsSaving(key);
+    const prevValue = settings[key];
+    setSettings(prev => ({ ...prev, [key]: value })); // optimistic
+    try {
+      await api.patch(`/admin/system-settings/${key}`, { value });
+    } catch (error) {
+      console.error('Setting save error:', error);
+      setSettings(prev => ({ ...prev, [key]: prevValue })); // rollback
+      alert('Ayar kaydedilemedi');
+    } finally {
+      setSettingsSaving(null);
+    }
+  };
 
   return (
     <>
@@ -398,6 +433,9 @@ const AdminDashboard = () => {
               <button className={`list-group-item list-group-item-action ${activeSection === 'audit-logs' ? 'active' : ''}`} onClick={() => setActiveSection('audit-logs')}>
                 📋 Denetim Logları
               </button>
+              <button className={`list-group-item list-group-item-action ${activeSection === 'settings' ? 'active' : ''}`} onClick={() => setActiveSection('settings')}>
+                ⚙️ Sistem Ayarları
+              </button>
             </div>
           </div>
 
@@ -565,6 +603,42 @@ const AdminDashboard = () => {
                       </li>
                     </ul>
                   </nav>
+                )}
+              </div>
+            )}
+
+            {activeSection === 'settings' && (
+              <div>
+                <h4 className="mb-3">Sistem Ayarları</h4>
+
+                {settingsLoading ? (
+                  <div className="text-center">
+                    <div className="spinner-border" role="status"><span className="visually-hidden">Yükleniyor...</span></div>
+                  </div>
+                ) : (
+                  <div className="card">
+                    <div className="card-body">
+                      <h5 className="card-title">🔍 Evolution Webhook Debug Mirror</h5>
+                      <p className="card-text text-muted small mb-3">
+                        Açık olduğunda, Evolution API'den gelen <strong>tüm webhook payload'ları</strong> aynı zamanda <code>EVOLUTION_DEBUG_WEBHOOK_URL</code> adresine de (n8n) forward edilir.
+                        Mesaj akışını durdurmaz, sadece bir kopyasını yollar. Debug için kullan, işin bitince kapat.
+                      </p>
+                      <div className="form-check form-switch">
+                        <input
+                          className="form-check-input"
+                          type="checkbox"
+                          id="mirrorAllToggle"
+                          checked={!!settings.evolution_debug_mirror_all}
+                          disabled={settingsSaving === 'evolution_debug_mirror_all'}
+                          onChange={(e) => saveSetting('evolution_debug_mirror_all', e.target.checked)}
+                        />
+                        <label className="form-check-label" htmlFor="mirrorAllToggle">
+                          {settings.evolution_debug_mirror_all ? 'Aktif — tüm payload\'lar aynalanıyor' : 'Kapalı'}
+                          {settingsSaving === 'evolution_debug_mirror_all' && <span className="ms-2 spinner-border spinner-border-sm"></span>}
+                        </label>
+                      </div>
+                    </div>
+                  </div>
                 )}
               </div>
             )}

@@ -11,6 +11,9 @@ const { logFromRequest, ACTIONS } = require('../utils/auditLogger');
 const { deleteObject } = require('../services/storageService');
 const { validateWebhookUrlStrict } = require('../utils/webhookValidator');
 const evolutionService = require('../services/evolutionService');
+const systemSettings = require('../services/systemSettings');
+
+const ALLOWED_SETTING_KEYS = new Set(['evolution_debug_mirror_all']);
 
 // Tüm kullanıcıları listele (sadece admin)
 router.get('/users', verifyToken, isAdmin, async (req, res) => {
@@ -1071,6 +1074,36 @@ router.post('/phone-numbers/:phoneId/regenerate-api-key', verifyToken, isAdmin, 
   } catch (error) {
     console.error('Regenerate phone API key error:', error.message);
     res.status(500).json({ error: 'API key yenilenemedi' });
+  }
+});
+
+// ── Sistem Ayarları (key-value) ──────────────────────────────────────────
+
+router.get('/system-settings', verifyToken, isAdmin, async (req, res) => {
+  try {
+    const rows = await systemSettings.getAll();
+    res.json(rows);
+  } catch (err) {
+    console.error('system-settings get error:', err.message);
+    res.status(500).json({ error: 'Ayarlar alınamadı' });
+  }
+});
+
+router.patch('/system-settings/:key', verifyToken, isAdmin, async (req, res) => {
+  const { key } = req.params;
+  if (!ALLOWED_SETTING_KEYS.has(key)) {
+    return res.status(400).json({ error: 'Bilinmeyen ayar anahtarı' });
+  }
+  if (!Object.prototype.hasOwnProperty.call(req.body || {}, 'value')) {
+    return res.status(400).json({ error: '`value` alanı zorunlu' });
+  }
+  try {
+    await systemSettings.set(key, req.body.value, req.user.id);
+    await logFromRequest(req, ACTIONS.SETTINGS_CHANGED, 'system_setting', key, { value: req.body.value });
+    res.json({ success: true, key, value: req.body.value });
+  } catch (err) {
+    console.error('system-settings patch error:', err.message);
+    res.status(500).json({ error: 'Ayar güncellenemedi' });
   }
 });
 

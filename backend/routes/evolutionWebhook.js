@@ -7,9 +7,31 @@
  */
 
 const express = require('express');
+const axios   = require('axios');
 const router  = express.Router();
 const pool    = require('../config/database');
 const { processIncomingMessage } = require('../services/incomingMessageProcessor');
+const systemSettings = require('../services/systemSettings');
+
+// Bilinmeyen/hatalı Evolution webhook payload'larını debug amaçlı n8n'e forward eder.
+// EVOLUTION_DEBUG_WEBHOOK_URL set edilmemişse no-op. Fire-and-forget: response'u bekletmez.
+function forwardUnknown(reason, req) {
+  const url = process.env.EVOLUTION_DEBUG_WEBHOOK_URL;
+  if (!url) return;
+  const cleanIP = (req.ip || '').replace(/^::ffff:/, '');
+  axios.post(url, {
+    reason,
+    ip: cleanIP,
+    path: req.originalUrl || req.path,
+    headers: {
+      'content-type': req.headers['content-type'],
+      'user-agent':   req.headers['user-agent'],
+      'apikey':       req.headers['apikey'] ? '[present]' : undefined,
+    },
+    body: req.body,
+    at: new Date().toISOString(),
+  }, { timeout: 5000 }).catch(() => { /* sessiz */ });
+}
 
 // Evolution API genellikle Docker network içinden POST atar; apikey header'ını
 // setWebhook payload'ında biz inject ediyoruz. İki katmanlı doğrulama:
@@ -29,12 +51,21 @@ function evolutionAuth(req, res, next) {
   if (apikey && apikey === process.env.EVOLUTION_API_KEY) return next();
 
   console.warn(`[evolutionWebhook] Reddedildi: ip=${cleanIP} apikey=${apikey ? 'mevcut' : 'yok'}`);
+  forwardUnknown('auth_failed', req);
   return res.status(401).json({ error: 'Geçersiz API key veya IP' });
 }
 
 router.post('/', evolutionAuth, async (req, res) => {
+  // Admin panelden "tüm istekleri n8n'e aynala" toggle'ı açıksa her payload'ı forward et.
+  try {
+    if (await systemSettings.get('evolution_debug_mirror_all') === true) {
+      forwardUnknown('mirror_all', req);
+    }
+  } catch { /* ayar okunamazsa webhook'u engelleme */ }
+
   const { event, instance, data } = req.body;
   if (!event || !instance) {
+    forwardUnknown('missing_event_or_instance', req);
     return res.status(400).json({ error: 'event ve instance gerekli' });
   }
 
@@ -45,7 +76,7 @@ router.post('/', evolutionAuth, async (req, res) => {
   );
 
   if (phoneResult.rows.length === 0) {
-    // Bilinmeyen instance — sessizce 200 döndür
+    forwardUnknown('unknown_instance', req);
     return res.status(200).json({ success: true, ignored: true });
   }
 
@@ -54,22 +85,25 @@ router.post('/', evolutionAuth, async (req, res) => {
 
   try {
     if (event === 'messages.upsert') {
-      await handleMessagesUpsert(req.app, pool, io, userId, phoneNumberId, phoneName, data);
+      await handleMessagesUpsert(req.app, pool, io, userId, phoneNumberId, phoneName, data, req);
     } else if (event === 'connection.update') {
       await handleConnectionUpdate(pool, io, userId, phoneNumberId, data, req.app);
     } else if (event === 'messages.update') {
       await handleMessagesUpdate(pool, io, userId, data);
+    } else {
+      forwardUnknown(`unknown_event:${event}`, req);
     }
     res.status(200).json({ success: true });
   } catch (err) {
     console.error('[evolutionWebhook] Hata:', err.message);
+    forwardUnknown(`handler_exception:${err.message}`, req);
     res.status(500).json({ error: 'İşleme hatası' });
   }
 });
 
 // ─── MESSAGES_UPSERT ─────────────────────────────────────────────────────────
 
-async function handleMessagesUpsert(app, pool, io, userId, phoneNumberId, phoneName, data) {
+async function handleMessagesUpsert(app, pool, io, userId, phoneNumberId, phoneName, data, req) {
   if (!data) return;
   const { key, message, messageType, quoted } = data;
   if (!key || !message) return;
@@ -147,6 +181,7 @@ async function handleMessagesUpsert(app, pool, io, userId, phoneNumberId, phoneN
     default:
       normalizedType  = 'text';
       message_content = '[Desteklenmeyen mesaj tipi]';
+      if (req) forwardUnknown(`unknown_messageType:${messageType}`, req);
   }
 
   // Base64 yakalama: Evolution v2 base64 etkinse ham binary buradan gelir.

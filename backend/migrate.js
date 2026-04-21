@@ -1050,6 +1050,22 @@ DELETE FROM phone_numbers
    AND evolution_instance_name IS NULL;
 `,
 
+// ═══════════════════════════════════════════════════════════════════════════
+// 23. system_settings — admin panel üzerinden yönetilen global key-value ayarlar.
+//     İlk key: evolution_debug_mirror_all (tüm Evolution webhook'larını debug
+//     URL'ine aynalar).
+// ═══════════════════════════════════════════════════════════════════════════
+`
+CREATE TABLE IF NOT EXISTS system_settings (
+  key        VARCHAR(100) PRIMARY KEY,
+  value      JSONB NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL
+);
+INSERT INTO system_settings (key, value) VALUES ('evolution_debug_mirror_all', 'false'::jsonb)
+  ON CONFLICT (key) DO NOTHING;
+`,
+
 ];
 
 async function runMigrations() {
