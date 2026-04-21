@@ -267,18 +267,20 @@ async function handleConnectionUpdate(pool, io, userId, phoneNumberId, data, app
 // ─── MESSAGES_UPDATE ─────────────────────────────────────────────────────────
 
 async function handleMessagesUpdate(pool, io, userId, data) {
-  if (!Array.isArray(data)) return;
+  // Evolution v2 iki farklı format gönderebiliyor:
+  //   a) Düz object: { keyId, status, fromMe, remoteJid, ... }
+  //   b) Baileys dizi: [{ key: { id, fromMe }, update: { status } }]
+  // İkisini de aynı iç formata normalize et.
+  const updates = Array.isArray(data) ? data : (data ? [data] : []);
 
-  for (const update of data) {
-    const { key, update: upd } = update;
-    if (!key?.id || !upd?.status) continue;
+  for (const update of updates) {
+    const waId      = update.keyId || update.key?.id || null;
+    const rawStatus = update.status || update.update?.status || null;
+    if (!waId || !rawStatus) continue;
 
-    const waId        = key.id;
-    const rawStatus   = upd.status;
-    let   mesajDurumu = null;
-
-    if (rawStatus === 'DELIVERY_ACK') mesajDurumu = 'delivered';
-    else if (rawStatus === 'READ')    mesajDurumu = 'read';
+    let mesajDurumu = null;
+    if (rawStatus === 'DELIVERY_ACK' || rawStatus === 'SERVER_ACK') mesajDurumu = 'delivered';
+    else if (rawStatus === 'READ' || rawStatus === 'PLAYED')        mesajDurumu = 'read';
     if (!mesajDurumu) continue;
 
     try {
