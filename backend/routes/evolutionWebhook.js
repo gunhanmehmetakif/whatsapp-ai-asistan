@@ -296,6 +296,7 @@ async function handleMessagesUpdate(pool, io, userId, data) {
         );
         if (pRes.rows.length > 0) {
           io.to(`user_${userId}`).emit('message_status_updated', {
+            message_id:          result.rows[0].id,
             whatsapp_message_id: waId,
             mesaj_durumu:        mesajDurumu,
             session_id:          pRes.rows[0].session_id,
