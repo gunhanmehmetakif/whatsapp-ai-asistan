@@ -176,6 +176,52 @@ async function sendMedia(instanceName, instanceKey, number, mediatype, media, fi
   }
 }
 
+/**
+ * Şifreli WhatsApp medyasını Evolution sunucusunda decrypt ederek base64 döner.
+ * webhook payload'ında base64 gelmediği hallerde (büyük dosyalar, flag kapalı
+ * sürümler) devreye girer. messagePayload = { key, message } — webhook data'sı
+ * aynen forward edilir.
+ */
+async function getBase64FromMedia(instanceName, instanceKey, messagePayload) {
+  try {
+    const res = await axios.post(
+      `${BASE()}/chat/getBase64FromMediaMessage/${instanceName}`,
+      { message: messagePayload, convertToMp4: false },
+      {
+        headers: { apikey: instanceKey || GKEY(), 'Content-Type': 'application/json' },
+        timeout: 60000,
+        maxContentLength: 150 * 1024 * 1024,
+        maxBodyLength:    150 * 1024 * 1024,
+      }
+    );
+    return res.data?.base64
+      || res.data?.mediaBase64
+      || res.data?.data
+      || null;
+  } catch (err) {
+    if (err.response) throw wrapEvoError(err, 'getBase64FromMedia');
+    throw err;
+  }
+}
+
+/**
+ * Instance'ın mevcut webhook ayarını getirir (base64 bayrağı doğrulamak için).
+ * Yanıt yapısı sürüme göre değişebildiği için ham data döner.
+ */
+async function findWebhook(instanceName) {
+  try {
+    const res = await axios.get(`${BASE()}/webhook/find/${instanceName}`, {
+      headers: { apikey: GKEY() },
+      timeout: 10000,
+    });
+    return res.data || null;
+  } catch (err) {
+    if (err.response?.status === 404) return null;
+    if (err.response) throw wrapEvoError(err, 'findWebhook');
+    throw err;
+  }
+}
+
 async function sendAudio(instanceName, instanceKey, number, audioBase64) {
   try {
     const res = await axios.post(`${BASE()}/message/sendWhatsAppAudio/${instanceName}`, {
@@ -224,4 +270,6 @@ module.exports = {
   sendText,
   sendMedia,
   sendAudio,
+  getBase64FromMedia,
+  findWebhook,
 };

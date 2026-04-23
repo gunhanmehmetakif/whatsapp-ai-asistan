@@ -12,6 +12,8 @@ const router  = express.Router();
 const pool    = require('../config/database');
 const { processIncomingMessage } = require('../services/incomingMessageProcessor');
 const systemSettings = require('../services/systemSettings');
+const evolutionService = require('../services/evolutionService');
+const { getUserDEK, encryptJSON, decryptJSON } = require('../utils/encryption');
 
 // Bilinmeyen/hatalı Evolution webhook payload'larını debug amaçlı n8n'e forward eder.
 // EVOLUTION_DEBUG_WEBHOOK_URL set edilmemişse no-op. Fire-and-forget: response'u bekletmez.
@@ -71,7 +73,8 @@ router.post('/', evolutionAuth, async (req, res) => {
 
   // instance adından hat bilgilerini al
   const phoneResult = await pool.query(
-    `SELECT id, user_id, name FROM phone_numbers WHERE evolution_instance_name = $1 AND is_active = TRUE`,
+    `SELECT id, user_id, name, evolution_instance_name, evolution_instance_key
+       FROM phone_numbers WHERE evolution_instance_name = $1 AND is_active = TRUE`,
     [instance]
   );
 
@@ -80,12 +83,18 @@ router.post('/', evolutionAuth, async (req, res) => {
     return res.status(200).json({ success: true, ignored: true });
   }
 
-  const { id: phoneNumberId, user_id: userId, name: phoneName } = phoneResult.rows[0];
+  const {
+    id:                       phoneNumberId,
+    user_id:                  userId,
+    name:                     phoneName,
+    evolution_instance_name:  instanceName,
+    evolution_instance_key:   instanceKey,
+  } = phoneResult.rows[0];
   const io = req.app.get('io');
 
   try {
     if (event === 'messages.upsert') {
-      await handleMessagesUpsert(req.app, pool, io, userId, phoneNumberId, phoneName, data, req);
+      await handleMessagesUpsert(req.app, pool, io, userId, phoneNumberId, phoneName, data, req, instanceName, instanceKey);
     } else if (event === 'connection.update') {
       await handleConnectionUpdate(pool, io, userId, phoneNumberId, data, req.app);
     } else if (event === 'messages.update') {
@@ -103,15 +112,42 @@ router.post('/', evolutionAuth, async (req, res) => {
 
 // ─── MESSAGES_UPSERT ─────────────────────────────────────────────────────────
 
-async function handleMessagesUpsert(app, pool, io, userId, phoneNumberId, phoneName, data, req) {
+async function handleMessagesUpsert(app, pool, io, userId, phoneNumberId, phoneName, data, req, instanceName, instanceKey) {
   if (!data) return;
   const { key, message, messageType, quoted } = data;
   if (!key || !message) return;
+
+  const push_name         = data.pushName || null;
+  const message_timestamp = typeof data.messageTimestamp === 'number' ? data.messageTimestamp : null;
 
   const session_id  = key.remoteJid;
   const fromMe      = key.fromMe === true;
   const mesaj_id    = key.id;
   const sender_type = fromMe ? 'self' : 'customer';
+
+  // Grup ve status broadcast mesajlarını atla — ikisi de kişi listesine
+  // karışırsa UX karmaşıklaşır, KVKK/şifreleme tarafında da anlam taşımaz.
+  if (!session_id || session_id === 'status@broadcast' || session_id.endsWith('@g.us')) {
+    return;
+  }
+
+  // Reaction (emoji tepkisi) — tipik mesaj değil, mevcut mesaja eklenir.
+  if (messageType === 'reactionMessage' && message?.reactionMessage) {
+    await handleReactionUpsert(pool, io, userId, phoneNumberId, session_id, message.reactionMessage, fromMe);
+    return;
+  }
+
+  // Echo short-circuit: kendi gönderdiğimiz mesaj (fromMe=true) Evolution
+  // tarafından webhook'a geri gelebiliyor. whatsapp_message_id UNIQUE olduğu
+  // için DB'de çakışmıyor ama base64 decrypt / R2 upload gereksiz çalışıyor.
+  // DB'de zaten varsa erken çık.
+  if (fromMe && mesaj_id) {
+    const existing = await pool.query(
+      `SELECT 1 FROM "${userId}_chat" WHERE whatsapp_message_id = $1 LIMIT 1`,
+      [mesaj_id]
+    );
+    if (existing.rows.length > 0) return;
+  }
 
   // Evolution v2 (base64=true) ile gelen ham içerik:
   // - data.message.base64           (en yaygın)
@@ -156,7 +192,8 @@ async function handleMessagesUpsert(app, pool, io, userId, phoneNumberId, phoneN
       break;
     }
     case 'audioMessage':
-    case 'pttMessage':
+      // Evolution v2'de pttMessage diye ayrı bir tip yok; sesli not da
+      // audioMessage olarak gelir, typedNode.ptt=true ile ayırt edilir.
       normalizedType  = 'audio';
       file_url        = typedNode?.url || null;
       file_type       = typedNode?.mimetype || 'audio/ogg';
@@ -178,6 +215,19 @@ async function handleMessagesUpsert(app, pool, io, userId, phoneNumberId, phoneN
       longitude         = typedNode?.degreesLongitude;
       location_name_val = typedNode?.name || null;
       break;
+    case 'contactMessage':
+    case 'contactsArrayMessage': {
+      // Kişi kartı — displayName ve ham vcard'ı text olarak sakla. UI daha
+      // sonra vcard parse edip numara/isim gösterebilir.
+      normalizedType = 'text';
+      const contactNode = message.contactMessage || message.contactsArrayMessage?.contacts?.[0] || null;
+      const displayName = contactNode?.displayName || '';
+      const vcard       = contactNode?.vcard || '';
+      message_content = displayName && vcard
+        ? `📇 ${displayName}\n${vcard}`
+        : (displayName || vcard || '[Kişi kartı]');
+      break;
+    }
     default:
       normalizedType  = 'text';
       message_content = '[Desteklenmeyen mesaj tipi]';
@@ -193,9 +243,40 @@ async function handleMessagesUpsert(app, pool, io, userId, phoneNumberId, phoneN
       || data?.message?.mediaBase64
       || data?.base64
       || null;
+
+    // Fallback: büyük medyada (video, döküman) Evolution payload'a base64 iliştirmez.
+    // getBase64FromMediaMessage endpoint'i dosyayı sunucu tarafında decrypt edip
+    // base64 döner. Bu, video/ses mesajlarının bozuk inmesini engeller.
+    if (!file_base64 && instanceName) {
+      try {
+        file_base64 = await evolutionService.getBase64FromMedia(instanceName, instanceKey, {
+          key,
+          message,
+          messageType,
+        });
+      } catch (e) {
+        console.error('[evolutionWebhook] getBase64FromMedia başarısız:', e.message);
+      }
+    }
+
+    // WhatsApp CDN URL'si AES şifreli; base64 elde edilemediyse URL'i düşür ki
+    // processor ham şifreli binary'yi R2'ye yazmasın.
+    if (!file_base64 && file_url && /(?:mmg\.whatsapp\.net|\.whatsapp\.net|media\.whatsapp)/.test(file_url)) {
+      console.warn('[evolutionWebhook] Medya decrypt edilemedi, dosya atlanıyor (wa_id=', key?.id, ')');
+      file_url = null;
+    }
   }
 
-  const context_id = quoted?.key?.id || null;
+  // contextInfo.stanzaId — Evolution v2'de reply bilgisi tipin içindeki contextInfo'da.
+  const ctxInfo =
+       typedNode?.contextInfo
+    || message?.extendedTextMessage?.contextInfo
+    || message?.imageMessage?.contextInfo
+    || message?.videoMessage?.contextInfo
+    || message?.audioMessage?.contextInfo
+    || message?.documentMessage?.contextInfo
+    || null;
+  const context_id = ctxInfo?.stanzaId || quoted?.key?.id || null;
 
   await processIncomingMessage(pool, io, app, userId, phoneNumberId, {
     session_id,
@@ -211,6 +292,8 @@ async function handleMessagesUpsert(app, pool, io, userId, phoneNumberId, phoneN
     latitude,
     longitude,
     location_name:   location_name_val,
+    push_name,
+    message_timestamp,
   }, phoneName);
 }
 
@@ -219,19 +302,29 @@ async function handleMessagesUpsert(app, pool, io, userId, phoneNumberId, phoneN
 async function handleConnectionUpdate(pool, io, userId, phoneNumberId, data, app) {
   const state       = data?.state;
   const statusReason = data?.statusReason;
-  const validStates = ['open', 'connecting', 'refused', 'close'];
-  const status      = validStates.includes(state) ? state : 'unknown';
+  // 'qr' Evolution'ın QR ürettiği geçici durumdur — 'connecting' ile aynı
+  // anlamda; frontend QR modal'ı bu durumda da "connecting" gibi davranmalı.
+  const validStates = ['open', 'connecting', 'refused', 'close', 'qr'];
+  const dbState     = state === 'qr' ? 'connecting' : state;
+  const status      = validStates.includes(state) ? dbState : 'unknown';
 
   await pool.query(
     `UPDATE phone_numbers SET connection_status = $1, connection_status_reason = $2, connection_status_at = NOW() WHERE id = $3`,
     [status, statusReason || null, phoneNumberId]
   );
 
+  // QR üretildiğinde frontend'e canlı push — modalı açık kullanıcı polling
+  // yapmadan yeni QR'i görür.
+  const qrBase64 = state === 'qr'
+    ? (data?.qrcode?.base64 || data?.qr?.base64 || data?.base64 || null)
+    : null;
+
   io.to(`user_${userId}`).emit('phone_connection_update', {
     phone_number_id:           phoneNumberId,
     connection_status:         status,
     connection_status_reason:  statusReason || null,
     connection_status_at:      new Date().toISOString(),
+    ...(qrBase64 ? { qr_base64: qrBase64 } : {}),
   });
 
   try {
@@ -273,10 +366,18 @@ async function handleMessagesUpdate(pool, io, userId, data) {
   // İkisini de aynı iç formata normalize et.
   const updates = Array.isArray(data) ? data : (data ? [data] : []);
 
+  // Evolution/Baileys status kodları: 0=ERROR, 1=PENDING, 2=SERVER_ACK,
+  // 3=DELIVERY_ACK, 4=READ, 5=PLAYED. Hem string hem numeric gelebiliyor.
+  const NUMERIC_STATUS = { 2: 'SERVER_ACK', 3: 'DELIVERY_ACK', 4: 'READ', 5: 'PLAYED' };
+
   for (const update of updates) {
     const waId      = update.keyId || update.key?.id || null;
-    const rawStatus = update.status || update.update?.status || null;
-    if (!waId || !rawStatus) continue;
+    let rawStatus   = update.status || update.update?.status || null;
+    if (!waId || rawStatus == null) continue;
+
+    if (typeof rawStatus === 'number') {
+      rawStatus = NUMERIC_STATUS[rawStatus] || null;
+    }
 
     let mesajDurumu = null;
     if (rawStatus === 'DELIVERY_ACK' || rawStatus === 'SERVER_ACK') mesajDurumu = 'delivered';
@@ -308,6 +409,48 @@ async function handleMessagesUpdate(pool, io, userId, data) {
       console.error('[evolutionWebhook] messages.update hatası:', e.message);
     }
   }
+}
+
+// ─── REACTION (messages.upsert içinden) ──────────────────────────────────────
+
+async function handleReactionUpsert(pool, io, userId, phoneNumberId, session_id, reactionMessage, fromMe) {
+  const targetWaId = reactionMessage?.key?.id;
+  const emoji      = reactionMessage?.text || '';
+  if (!targetWaId) return;
+
+  const msgRes = await pool.query(
+    `SELECT c.id, c.reactions, p.session_id
+       FROM "${userId}_chat" c
+       JOIN "${userId}_people" p ON p.id = c.person_id
+      WHERE c.whatsapp_message_id = $1 AND p.phone_number_id = $2`,
+    [targetWaId, phoneNumberId]
+  );
+  if (msgRes.rows.length === 0) return;
+
+  const msg = msgRes.rows[0];
+  const dek = await getUserDEK(pool, userId);
+  const current = decryptJSON(msg.reactions, dek) || {};
+
+  // `from` anahtarı: gönderen customer ise session_id; self ise 'self'.
+  const from = fromMe ? 'self' : session_id;
+  if (!emoji || emoji.trim() === '') {
+    delete current[from];
+  } else {
+    current[from] = emoji;
+  }
+
+  const encReactions = Object.keys(current).length > 0 ? encryptJSON(current, dek) : '{}';
+  await pool.query(
+    `UPDATE "${userId}_chat" SET reactions = $1::jsonb WHERE id = $2`,
+    [encReactions, msg.id]
+  );
+
+  io.to(`user_${userId}`).emit('reaction_update', {
+    message_id:      msg.id,
+    session_id:      msg.session_id,
+    phone_number_id: phoneNumberId,
+    reactions:       current,
+  });
 }
 
 module.exports = router;

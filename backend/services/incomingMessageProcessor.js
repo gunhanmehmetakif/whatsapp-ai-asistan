@@ -24,6 +24,8 @@ async function processIncomingMessage(pool, io, app, userId, phoneNumberId, para
     latitude,
     longitude,
     location_name,
+    push_name,
+    message_timestamp,
   } = params;
 
   const message_type = rawType === 'document' ? 'file' : rawType;
@@ -31,9 +33,11 @@ async function processIncomingMessage(pool, io, app, userId, phoneNumberId, para
   const direction    = senderType === 'customer' ? 'in' : 'out';
   const mesajDurumu  = senderType === 'customer' ? 'delivered' : 'sent';
 
+  const dek = await getUserDEK(pool, userId);
+
   // Kişi kontrolü ve upsert
   const peopleCheck = await pool.query(
-    `SELECT id, is_blocked FROM "${userId}_people" WHERE session_id = $1 AND phone_number_id = $2`,
+    `SELECT id, is_blocked, name FROM "${userId}_people" WHERE session_id = $1 AND phone_number_id = $2`,
     [session_id, phoneNumberId]
   );
 
@@ -41,24 +45,55 @@ async function processIncomingMessage(pool, io, app, userId, phoneNumberId, para
     return { blocked: true };
   }
 
+  // pushName — sadece yeni kayıt ya da name boş ise doldur; kullanıcı manuel
+  // isim girmişse üzerine yazma. KVKK: şifreli saklanır.
+  const cleanPushName = push_name && typeof push_name === 'string' ? push_name.trim().slice(0, 100) : '';
+  const encPushName   = cleanPushName ? encryptText(cleanPushName, dek) : null;
+
   let personId;
   if (peopleCheck.rows.length === 0) {
-    const insertCols = senderType === 'customer'
-      ? `(session_id, phone_number_id, last_message_at)`
-      : `(session_id, phone_number_id)`;
-    const newPerson = await pool.query(
-      `INSERT INTO "${userId}_people" ${insertCols}
-       VALUES ($1, $2${senderType === 'customer' ? ', NOW()' : ''}) RETURNING id`,
-      [session_id, phoneNumberId]
-    );
+    let newPerson;
+    if (senderType === 'customer' && encPushName) {
+      newPerson = await pool.query(
+        `INSERT INTO "${userId}_people" (session_id, phone_number_id, last_message_at, name)
+         VALUES ($1, $2, NOW(), $3) RETURNING id`,
+        [session_id, phoneNumberId, encPushName]
+      );
+    } else if (senderType === 'customer') {
+      newPerson = await pool.query(
+        `INSERT INTO "${userId}_people" (session_id, phone_number_id, last_message_at)
+         VALUES ($1, $2, NOW()) RETURNING id`,
+        [session_id, phoneNumberId]
+      );
+    } else if (encPushName) {
+      newPerson = await pool.query(
+        `INSERT INTO "${userId}_people" (session_id, phone_number_id, name)
+         VALUES ($1, $2, $3) RETURNING id`,
+        [session_id, phoneNumberId, encPushName]
+      );
+    } else {
+      newPerson = await pool.query(
+        `INSERT INTO "${userId}_people" (session_id, phone_number_id)
+         VALUES ($1, $2) RETURNING id`,
+        [session_id, phoneNumberId]
+      );
+    }
     personId = newPerson.rows[0].id;
   } else {
     personId = peopleCheck.rows[0].id;
+    const nameEmpty = !peopleCheck.rows[0].name;
     if (senderType === 'customer') {
-      await pool.query(
-        `UPDATE "${userId}_people" SET last_message_at = NOW(), updated_at = NOW() WHERE id = $1`,
-        [personId]
-      );
+      if (nameEmpty && encPushName) {
+        await pool.query(
+          `UPDATE "${userId}_people" SET last_message_at = NOW(), updated_at = NOW(), name = $2 WHERE id = $1`,
+          [personId, encPushName]
+        );
+      } else {
+        await pool.query(
+          `UPDATE "${userId}_people" SET last_message_at = NOW(), updated_at = NOW() WHERE id = $1`,
+          [personId]
+        );
+      }
     } else {
       await pool.query(
         `UPDATE "${userId}_people" SET updated_at = NOW() WHERE id = $1`,
@@ -66,8 +101,6 @@ async function processIncomingMessage(pool, io, app, userId, phoneNumberId, para
       );
     }
   }
-
-  const dek = await getUserDEK(pool, userId);
 
   // Dosya işleme
   let fileId   = null;
@@ -82,8 +115,14 @@ async function processIncomingMessage(pool, io, app, userId, phoneNumberId, para
       if (file_base64) {
         fileBuffer = Buffer.from(file_base64, 'base64');
       } else if (file_url) {
-        const response = await axios.get(file_url, { responseType: 'arraybuffer', timeout: 30000 });
-        fileBuffer = Buffer.from(response.data);
+        // Güvenlik: WhatsApp CDN URL'leri AES şifreli binary döner. Base64 elde
+        // edilemeden bu URL'den indirmek bozuk dosyaya yol açar — atla.
+        if (/(?:mmg\.whatsapp\.net|\.whatsapp\.net|media\.whatsapp)/.test(file_url)) {
+          console.warn('[incomingProcessor] WhatsApp CDN URL base64 olmadan geldi, atlandı:', file_url.slice(0, 80));
+        } else {
+          const response = await axios.get(file_url, { responseType: 'arraybuffer', timeout: 30000 });
+          fileBuffer = Buffer.from(response.data);
+        }
       }
 
       const MAX_SIZE = 100 * 1024 * 1024;
@@ -154,15 +193,21 @@ async function processIncomingMessage(pool, io, app, userId, phoneNumberId, para
   const encMetadata = msgMetadata ? encryptJSON(msgMetadata, dek) : '{}';
   const encSnapshot = repliedToSnapshot ? encryptJSON(repliedToSnapshot, dek) : null;
 
+  // Zaman: gelen mesajın gerçek timestamp'i varsa onu kullan (offline iken
+  // biriken mesajların sırası doğru çıksın); yoksa NOW().
+  const zamanExpr = message_timestamp ? 'to_timestamp($12)' : 'NOW()';
+  const zamanVals = message_timestamp ? [message_timestamp] : [];
+
   const chatResult = await pool.query(
     `INSERT INTO "${userId}_chat"
        (person_id, direction, mesaj_turu, mesaj, file_id, mesaj_durumu, whatsapp_message_id,
         replied_to_id, replied_to_snapshot, metadata, sender_type, zaman)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW())
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, ${zamanExpr})
      ON CONFLICT (whatsapp_message_id) DO NOTHING
      RETURNING *`,
     [personId, direction, message_type, encMesaj, fileId, mesajDurumu,
-     mesaj_id || null, repliedToId, encSnapshot, encMetadata, senderType]
+     mesaj_id || null, repliedToId, encSnapshot, encMetadata, senderType,
+     ...zamanVals]
   );
 
   if (!chatResult.rows[0]) {
