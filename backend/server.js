@@ -507,4 +507,36 @@ server.listen(PORT, () => {
   setTimeout(runCleanupTasks, 5 * 60 * 1000);
   // Sonra her 24 saatte bir
   setInterval(runCleanupTasks, CLEANUP_INTERVAL);
+
+  // ─── Evolution webhook re-sync ───────────────────────────────────────
+  // Mevcut hatların webhook config'ini (base64:false vb.) senkronize eder.
+  // Deploy sonrası base64 davranışı değiştiğinde her hattı manuel
+  // re-bind etmeye gerek kalmasın diye idempotent çağrılır.
+  setTimeout(async () => {
+    if (!process.env.EVOLUTION_API_URL || !process.env.EVOLUTION_API_KEY) return;
+    try {
+      const evolutionService = require('./services/evolutionService');
+      const r = await pool.query(
+        `SELECT id, evolution_instance_name FROM phone_numbers
+           WHERE connection_type = 'evolution_qr'
+             AND is_active = TRUE
+             AND evolution_instance_name IS NOT NULL`
+      );
+      if (r.rows.length === 0) return;
+      console.log(`🔄 ${r.rows.length} Evolution hattında webhook re-sync başlıyor…`);
+      let ok = 0, fail = 0;
+      for (const row of r.rows) {
+        try {
+          await evolutionService.setWebhook(row.evolution_instance_name);
+          ok++;
+        } catch (e) {
+          fail++;
+          console.warn(`  ✗ hat #${row.id} (${row.evolution_instance_name}): ${e.message}`);
+        }
+      }
+      console.log(`✅ Webhook re-sync bitti: ${ok} ok, ${fail} hata`);
+    } catch (e) {
+      console.error('Evolution webhook re-sync başarısız:', e.message);
+    }
+  }, 10 * 1000);
 });

@@ -37,10 +37,13 @@ async function createInstance(instanceName) {
       qrcode: true,
       integration: 'WHATSAPP-BAILEYS',
       // v2: webhook'u atomik olarak set et
+      // base64:false — büyük medya (video) webhook payload'ını şişirip
+      // Nginx/Coolify body limit'ine takılıyordu. Webhook küçük kalsın,
+      // medya için getBase64FromMediaMessage ile server-side decrypt alacağız.
       webhook: {
         url: WH_URL(),
         byEvents: false,
-        base64: true,
+        base64: false,
         events: ['MESSAGES_UPSERT', 'CONNECTION_UPDATE', 'MESSAGES_UPDATE'],
         headers: { apikey: GKEY() },
       },
@@ -72,7 +75,7 @@ async function setWebhook(instanceName) {
         enabled: true,
         url: WH_URL(),
         byEvents: false,
-        base64: true,
+        base64: false,
         events: ['MESSAGES_UPSERT', 'CONNECTION_UPDATE', 'MESSAGES_UPDATE'],
         headers: { apikey: GKEY() },
       },

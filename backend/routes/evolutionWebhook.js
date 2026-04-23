@@ -66,6 +66,10 @@ router.post('/', evolutionAuth, async (req, res) => {
   } catch { /* ayar okunamazsa webhook'u engelleme */ }
 
   const { event, instance, data } = req.body;
+  // Tanı: webhook ulaşıp ulaşmadığını görmek için kısa log. Özellikle medya
+  // payload boyutunu izlemek için content-length'e bakılıyor.
+  const cl = req.headers['content-length'] || '?';
+  console.log(`[evolutionWebhook] evt=${event || '?'} inst=${instance || '?'} size=${cl}B`);
   if (!event || !instance) {
     forwardUnknown('missing_event_or_instance', req);
     return res.status(400).json({ error: 'event ve instance gerekli' });
