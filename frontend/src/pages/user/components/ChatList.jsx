@@ -1,4 +1,4 @@
-import { Search, MessageSquarePlus, Loader2, Phone } from 'lucide-react';
+import { Search, MessageSquarePlus, Loader2, Phone, Users } from 'lucide-react';
 import MobileMenuButton from '../../../components/MobileMenuButton';
 import { formatMessageTime } from '../utils/chatUtils';
 
@@ -9,23 +9,44 @@ const PHONE_COLORS = [
 ];
 
 const ChatItem = ({ chat, isSelected, onSelect, onContextMenu, renderLastMessage, formatTime, phoneNumbers }) => {
+  // Gri görünüm: kişi senkron edilmemiş VE hiç mesajı yok (yalnız Evolution
+  // listesinde). Son mesajı olan kişiler normal gösterilir — sync yine de
+  // tıklamada tetiklenir ama UI gri kalmasın.
+  const isUnsynced = chat.history_synced_at == null && !chat.last_message_data;
+  const isSyncing  = chat.__syncing === true;
+  const isGroup    = chat.is_group === true;
+
   return (
     <div
       onClick={() => onSelect(chat)}
       onContextMenu={(e) => onContextMenu(e, chat)}
       className={`flex items-center gap-3 px-3 py-2.5 mx-2 my-0.5 rounded-xl cursor-pointer transition-all duration-200 ${
-        isSelected 
-          ? 'bg-gray-300/70 dark:bg-white/[0.15]' 
+        isSelected
+          ? 'bg-gray-300/70 dark:bg-white/[0.15]'
           : 'hover:bg-gray-200/80 dark:hover:bg-white/10'
-      }`}
+      } ${isUnsynced && !isSelected ? 'opacity-60' : ''}`}
       style={{
         animation: chat.isNew ? 'slideDown 0.3s ease-out' : 'none'
       }}
     >
       <div className="relative shrink-0">
-        <div className="w-12 h-12 rounded-full bg-emerald-600 text-white flex items-center justify-center font-bold text-lg">
-          {chat.name?.charAt(0)?.toUpperCase() || '?'}
+        <div className={`w-12 h-12 rounded-full text-white flex items-center justify-center font-bold text-lg overflow-hidden ${
+          isGroup ? 'bg-indigo-600' : 'bg-emerald-600'
+        }`}>
+          {chat.profile_pic_url ? (
+            <img src={chat.profile_pic_url} alt="" className="w-full h-full object-cover"
+                 onError={(e) => { e.currentTarget.style.display = 'none'; }} />
+          ) : isGroup ? (
+            <Users className="w-6 h-6" />
+          ) : (
+            chat.name?.charAt(0)?.toUpperCase() || '?'
+          )}
         </div>
+        {isSyncing && (
+          <div className="absolute -bottom-0.5 -right-0.5 bg-white dark:bg-d-panel rounded-full p-0.5 shadow">
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600" />
+          </div>
+        )}
       </div>
       <div className="flex-1 min-w-0">
         <div className="flex justify-between items-baseline mb-0.5">

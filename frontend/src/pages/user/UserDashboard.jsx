@@ -559,6 +559,27 @@ const UserDashboard = () => {
       }));
     });
 
+    // Geçmiş senkron tamamlandı — kişiyi "açık" duruma geçir ve aktif sohbet
+    // aynı kişiyse mesajları yeniden yükle.
+    socket.on('person_history_synced', (data) => {
+      const { session_id, phone_number_id: pnId, exhausted } = data;
+      setPeople(prev => prev.map(p => {
+        if (p.session_id === session_id && p.phone_number_id === pnId) {
+          return {
+            ...p,
+            history_synced_at: new Date().toISOString(),
+            history_exhausted: exhausted === true,
+            __syncing: false,
+          };
+        }
+        return p;
+      }));
+      if (selectedSession && selectedSession.session_id === session_id
+          && selectedSession.phone_number_id === pnId) {
+        loadMessages(session_id, pnId);
+      }
+    });
+
     // Reaction güncellemesi (müşteriden gelen emoji)
     socket.on('reaction_update', (data) => {
       const { message_id, session_id, phone_number_id: pnId, reactions } = data;
@@ -590,6 +611,7 @@ const UserDashboard = () => {
       socket.off('message_sent');
       socket.off('message_status_updated');
       socket.off('reaction_update');
+      socket.off('person_history_synced');
       socket.off('phone_connection_update', onPhoneConnectionUpdate); // sadece bu handler kaldırılır
     };
   }, [socket, selectedSession, people, phoneNumbers, appPreferences]);
@@ -682,6 +704,29 @@ const UserDashboard = () => {
           }
         })
         .catch(() => {});
+    }
+    // Lazy sync — kişi hiç senkron edilmemişse Evolution'dan ilk 40 mesajı
+    // çek. Socket `person_history_synced` ile tamamlanır.
+    if (person.history_synced_at == null && !person.__syncing
+        && person.connection_type === 'evolution_qr') {
+      setPeople(prev => prev.map(p =>
+        (p.session_id === person.session_id && p.phone_number_id === person.phone_number_id)
+          ? { ...p, __syncing: true }
+          : p
+      ));
+      api.post(`/messages/phone-numbers/${person.phone_number_id}/sync-person`, {
+        session_id: person.session_id,
+        limit: 40,
+        maxPages: 1,
+      }).catch(err => {
+        console.error('[sync-person] başarısız:', err);
+        setPeople(prev => prev.map(p =>
+          (p.session_id === person.session_id && p.phone_number_id === person.phone_number_id)
+            ? { ...p, __syncing: false }
+            : p
+        ));
+        showToast('Geçmiş yüklenemedi: ' + (err.response?.data?.error || err.message), 'error');
+      });
     }
     // Mobilede chat ekranına geç
     if (window.innerWidth < 768) {
@@ -968,6 +1013,15 @@ const UserDashboard = () => {
 
   // Render last message helper
   const renderLastMessage = (person) => {
+    // Evolution'dan senkron edilmemiş VE hiç mesajı olmayan kişi için
+    // placeholder — canlı mesaj almış kişiler normal önizleme görür.
+    if (person.history_synced_at == null && !person.last_message_data) {
+      return (
+        <p className="text-sm text-gray-500 dark:text-d-muted/80 italic truncate">
+          {person.__syncing ? 'Geçmiş yükleniyor…' : 'Sohbet henüz yüklenmedi'}
+        </p>
+      );
+    }
     if (!person.last_message_data) return null;
     const { mesaj, mesaj_turu, direction, mesaj_durumu } = person.last_message_data;
     const isOutgoing = direction === 'out';
