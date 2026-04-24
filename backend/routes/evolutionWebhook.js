@@ -22,16 +22,33 @@ const { getUserDEK, encryptJSON, decryptJSON } = require('../utils/encryption');
 // (Sunucu restart olursa cooldown sıfırlanır — tekrar sync olması zararsız.)
 const autoSyncLastAt = new Map(); // phoneNumberId → ts
 const AUTO_SYNC_COOLDOWN_MS = 5 * 60 * 1000;
+// Yeni bağlanan hatta Evolution WhatsApp chat listesini hemen doldurmuyor
+// (Baileys senkron sürüyor). İlk sync'i küçük bir delay ile çalıştır, sonuç
+// boşsa tek retry.
+const INITIAL_SYNC_DELAY_MS = 5 * 1000;
+const RETRY_SYNC_DELAY_MS   = 30 * 1000;
+
+function runSyncWithRetry(pool, userId, phone, delayMs, isRetry) {
+  setTimeout(() => {
+    historySync.syncChatList(pool, userId, phone)
+      .then(r => {
+        const tag = isRetry ? ' (retry)' : '';
+        console.log(`[autoSync] hat=${phone.id} added=${r.added} updated=${r.updated} total=${r.total}${tag}`);
+        // Evolution henüz chat'leri doldurmamışsa (toplam 0) bir kez daha dene.
+        if (!isRetry && r.total === 0) {
+          runSyncWithRetry(pool, userId, phone, RETRY_SYNC_DELAY_MS, true);
+        }
+      })
+      .catch(err => console.error(`[autoSync] hat=${phone.id} başarısız:`, err.message));
+  }, delayMs);
+}
 
 function maybeAutoSyncChats(pool, userId, phone) {
   const now = Date.now();
   const last = autoSyncLastAt.get(phone.id) || 0;
   if (now - last < AUTO_SYNC_COOLDOWN_MS) return;
   autoSyncLastAt.set(phone.id, now);
-  // Fire-and-forget: cevabı bekletmesin; hatayı logla.
-  historySync.syncChatList(pool, userId, phone)
-    .then(r => console.log(`[autoSync] hat=${phone.id} added=${r.added} updated=${r.updated}`))
-    .catch(err => console.error(`[autoSync] hat=${phone.id} başarısız:`, err.message));
+  runSyncWithRetry(pool, userId, phone, INITIAL_SYNC_DELAY_MS, false);
 }
 
 // Bilinmeyen/hatalı Evolution webhook payload'larını debug amaçlı n8n'e forward eder.
