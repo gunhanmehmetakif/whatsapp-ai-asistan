@@ -299,6 +299,28 @@ async function findMessages(instanceName, instanceKey, remoteJid, { page = 1, li
 }
 
 /**
+ * Instance'a ait tüm grupların bilgilerini döner. `subject` alanı grubun
+ * gerçek adıdır (findChats.pushName grup için sürekli son mesaj atanın adını
+ * döndürebildiği için ayrı çağrı gerekiyor).
+ * GET /group/fetchAllGroups/{inst}?getParticipants=false
+ */
+async function fetchAllGroups(instanceName, instanceKey) {
+  try {
+    const res = await axios.get(`${BASE()}/group/fetchAllGroups/${instanceName}?getParticipants=false`, {
+      headers: { apikey: instanceKey || GKEY() },
+      timeout: 30000,
+      maxContentLength: 20 * 1024 * 1024,
+      maxBodyLength:    20 * 1024 * 1024,
+    });
+    return Array.isArray(res.data) ? res.data : [];
+  } catch (err) {
+    if (err.response?.status === 404) return [];
+    if (err.response) throw wrapEvoError(err, 'fetchAllGroups');
+    throw err;
+  }
+}
+
+/**
  * Bir numaranın profil fotoğraf URL'ini getirir. Gizlilik ayarına göre null.
  */
 async function fetchProfilePictureUrl(instanceName, instanceKey, number) {
@@ -348,5 +370,6 @@ module.exports = {
   findWebhook,
   findChats,
   findMessages,
+  fetchAllGroups,
   fetchProfilePictureUrl,
 };

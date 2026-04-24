@@ -53,8 +53,21 @@ async function syncChatList(pool, userId, phone) {
   const instanceKey  = phone.evolution_instance_key;
   if (!instanceName) throw new Error('Hat Evolution instance bilgisine sahip değil');
 
-  const chats = await evolutionService.findChats(instanceName, instanceKey);
+  const [chats, groups] = await Promise.all([
+    evolutionService.findChats(instanceName, instanceKey),
+    evolutionService.fetchAllGroups(instanceName, instanceKey).catch(err => {
+      console.warn('[historySync] fetchAllGroups başarısız, pushName fallback:', err.message);
+      return [];
+    }),
+  ]);
   const dek = await getUserDEK(pool, userId);
+
+  // Grup JID → subject map (findChats.pushName grupta son mesaj atanın ismini
+  // verebiliyor, o yüzden ayrı kaynaktan doğrulama şart).
+  const groupSubjects = new Map();
+  for (const g of groups) {
+    if (g?.id && g?.subject) groupSubjects.set(g.id, String(g.subject).trim().slice(0, 100));
+  }
 
   let added = 0, updated = 0, skipped = 0;
 
@@ -64,11 +77,12 @@ async function syncChatList(pool, userId, phone) {
     if (session_id === 'status@broadcast') { skipped++; continue; }
 
     const is_group = session_id.endsWith('@g.us');
-    const pushName = chat.pushName && typeof chat.pushName === 'string'
-      ? chat.pushName.trim().slice(0, 100)
-      : '';
-    const encName  = pushName ? encryptText(pushName, dek) : null;
-    const picUrl   = chat.profilePicUrl || null;
+    // Grup ise subject'i kullan; yoksa pushName'e düş. Normal kişi ise pushName.
+    const rawName = is_group
+      ? (groupSubjects.get(session_id) || (chat.pushName || '').trim().slice(0, 100))
+      : (chat.pushName || '').trim().slice(0, 100);
+    const encName = rawName ? encryptText(rawName, dek) : null;
+    const picUrl  = chat.profilePicUrl || null;
 
     const existing = await pool.query(
       `SELECT id, name FROM "${userId}_people" WHERE session_id = $1 AND phone_number_id = $2`,
@@ -87,12 +101,19 @@ async function syncChatList(pool, userId, phone) {
       );
       added++;
     } else {
-      // name sadece boşsa doldur (kullanıcının manuel girdiği isme dokunma);
-      // profile_pic_url her zaman güncelle.
+      // profile_pic_url ve is_group her zaman tazele.
+      // Grup ismini (subject) Evolution tek kaynak kabul et — syncChatList her
+      // çalıştığında üzerine yaz (grup adı değişirse yansısın, daha önce
+      // yanlış pushName yazılmış olabilir).
+      // Normal kişi adı: yalnızca boşsa doldur (kullanıcı manuel isim girmiş
+      // olabilir, dokunma).
       const current = existing.rows[0];
       const setClauses = ['is_group = $1', 'profile_pic_url = COALESCE($2, profile_pic_url)'];
       const params     = [is_group, picUrl];
-      if (!current.name && encName) {
+      if (is_group && encName) {
+        setClauses.push(`name = $${params.length + 1}`);
+        params.push(encName);
+      } else if (!is_group && !current.name && encName) {
         setClauses.push(`name = $${params.length + 1}`);
         params.push(encName);
       }

@@ -516,8 +516,10 @@ server.listen(PORT, () => {
     if (!process.env.EVOLUTION_API_URL || !process.env.EVOLUTION_API_KEY) return;
     try {
       const evolutionService = require('./services/evolutionService');
+      const historySync      = require('./services/evolutionHistorySync');
       const r = await pool.query(
-        `SELECT id, evolution_instance_name FROM phone_numbers
+        `SELECT id, user_id, name, evolution_instance_name, evolution_instance_key, connection_status
+           FROM phone_numbers
            WHERE connection_type = 'evolution_qr'
              AND is_active = TRUE
              AND evolution_instance_name IS NOT NULL`
@@ -535,6 +537,16 @@ server.listen(PORT, () => {
         }
       }
       console.log(`✅ Webhook re-sync bitti: ${ok} ok, ${fail} hata`);
+
+      // Open olan hatlar için kişi listesini arka planda senkronize et.
+      // Yeni eklenen / restart sonrası hatlar "connection.update" event'i
+      // tetiklenmeden çalışsın diye burada bir kere yapılır.
+      const openLines = r.rows.filter(row => row.connection_status === 'open');
+      for (const row of openLines) {
+        historySync.syncChatList(pool, row.user_id, row)
+          .then(res => console.log(`[startupSync] hat=${row.id} added=${res.added} updated=${res.updated}`))
+          .catch(e => console.warn(`[startupSync] hat=${row.id} başarısız: ${e.message}`));
+      }
     } catch (e) {
       console.error('Evolution webhook re-sync başarısız:', e.message);
     }
