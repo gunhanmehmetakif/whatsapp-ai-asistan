@@ -9,9 +9,10 @@ const { v4: uuidv4 } = require('uuid');
 const { getUserDEK, encryptText, decryptText, encryptJSON, decryptJSON, encryptFile } = require('../utils/encryption');
 const storageService = require('./storageService');
 
-async function processIncomingMessage(pool, io, app, userId, phoneNumberId, params, phoneName) {
+async function processIncomingMessage(pool, io, app, userId, phoneNumberId, params, phoneName, options = {}) {
   const {
     session_id,
+    is_group,
     message_type: rawType,
     message_content,
     sender_type: rawSenderType,
@@ -27,6 +28,13 @@ async function processIncomingMessage(pool, io, app, userId, phoneNumberId, para
     push_name,
     message_timestamp,
   } = params;
+
+  // silent: geçmiş senkron sırasında bildirim/push/unread_count'ı tetikleme.
+  // emitSocket=false: socket yayını da yapma (toplu insert sonrası tek seferde
+  // frontend'e `history_synced` event'i ile "sohbet yeniden yükle" denir).
+  const silent     = options.silent === true;
+  const emitSocket = options.emitSocket !== false;
+  const groupFlag  = is_group === true || (typeof session_id === 'string' && session_id.endsWith('@g.us'));
 
   const message_type = rawType === 'document' ? 'file' : rawType;
   const senderType   = (rawSenderType === 'ai' || rawSenderType === 'self') ? rawSenderType : 'customer';
@@ -52,32 +60,25 @@ async function processIncomingMessage(pool, io, app, userId, phoneNumberId, para
 
   let personId;
   if (peopleCheck.rows.length === 0) {
-    let newPerson;
-    if (senderType === 'customer' && encPushName) {
-      newPerson = await pool.query(
-        `INSERT INTO "${userId}_people" (session_id, phone_number_id, last_message_at, name)
-         VALUES ($1, $2, NOW(), $3) RETURNING id`,
-        [session_id, phoneNumberId, encPushName]
-      );
-    } else if (senderType === 'customer') {
-      newPerson = await pool.query(
-        `INSERT INTO "${userId}_people" (session_id, phone_number_id, last_message_at)
-         VALUES ($1, $2, NOW()) RETURNING id`,
-        [session_id, phoneNumberId]
-      );
-    } else if (encPushName) {
-      newPerson = await pool.query(
-        `INSERT INTO "${userId}_people" (session_id, phone_number_id, name)
-         VALUES ($1, $2, $3) RETURNING id`,
-        [session_id, phoneNumberId, encPushName]
-      );
-    } else {
-      newPerson = await pool.query(
-        `INSERT INTO "${userId}_people" (session_id, phone_number_id)
-         VALUES ($1, $2) RETURNING id`,
-        [session_id, phoneNumberId]
-      );
+    // Kolonları dinamik kur — is_group her zaman set edilsin, push_name ve
+    // last_message_at duruma göre. Eski dört-yollu if/else bloğu yerine tek
+    // INSERT.
+    const cols = ['session_id', 'phone_number_id', 'is_group'];
+    const vals = [session_id, phoneNumberId, groupFlag];
+    if (senderType === 'customer') {
+      cols.push('last_message_at');
+      vals.push(new Date());
     }
+    if (encPushName) {
+      cols.push('name');
+      vals.push(encPushName);
+    }
+    const placeholders = vals.map((_, i) => `$${i + 1}`).join(', ');
+    const newPerson = await pool.query(
+      `INSERT INTO "${userId}_people" (${cols.join(', ')})
+       VALUES (${placeholders}) RETURNING id`,
+      vals
+    );
     personId = newPerson.rows[0].id;
   } else {
     personId = peopleCheck.rows[0].id;
@@ -216,7 +217,9 @@ async function processIncomingMessage(pool, io, app, userId, phoneNumberId, para
 
   const newMessage = chatResult.rows[0];
 
-  if (direction === 'in') {
+  // silent modda unread_count artışı da yapılmaz — geçmiş senkron kullanıcıya
+  // okunmamış mesaj sayısını şişirmemeli. (Canlı webhook: silent=false varsayılan.)
+  if (direction === 'in' && !silent) {
     try {
       await pool.query(
         `UPDATE "${userId}_people" SET unread_count = unread_count + 1 WHERE id = $1`,
@@ -259,42 +262,48 @@ async function processIncomingMessage(pool, io, app, userId, phoneNumberId, para
     socketMessage.uploaded_at   = fileInfo.uploaded_at;
   }
 
-  io.to(`user_${userId}`).emit('new_message', socketMessage);
-
-  // Bildirim sayacı
-  try {
-    const getNotificationCounts = app.get('getNotificationCounts');
-    if (getNotificationCounts) {
-      const counts = await getNotificationCounts(userId);
-      io.to(`user_${userId}`).emit('notification:count', counts);
-    }
-  } catch {}
-
-  // NotificationService
-  if (direction === 'in') {
-    try {
-      const ns = app.get('notifService');
-      if (ns) {
-        const msgPreview = message_content
-          ? message_content.substring(0, 80) + (message_content.length > 80 ? '…' : '')
-          : message_type !== 'text' ? `[${message_type}]` : '';
-        await ns.create(userId, {
-          type:      'message',
-          severity:  'info',
-          title:     'Yeni mesaj',
-          body:      msgPreview || null,
-          metadata:  { session_id, phone_number_id: phoneNumberId, message_id: newMessage.id, message_type },
-          actionUrl: `/chat/${session_id}`,
-          channels:  ['in_app'],
-        });
-      }
-    } catch {}
+  if (emitSocket) {
+    io.to(`user_${userId}`).emit('new_message', socketMessage);
   }
 
-  // Push bildirimi (kullanıcı offline ise)
+  // silent modda notification/push yok — sync sırasında bildirim gürültüsü
+  // çıkarmamak için. Aksi halde webhook eski davranış.
+  if (!silent) {
+    // Bildirim sayacı
+    try {
+      const getNotificationCounts = app.get('getNotificationCounts');
+      if (getNotificationCounts) {
+        const counts = await getNotificationCounts(userId);
+        io.to(`user_${userId}`).emit('notification:count', counts);
+      }
+    } catch {}
+
+    // NotificationService
+    if (direction === 'in') {
+      try {
+        const ns = app.get('notifService');
+        if (ns) {
+          const msgPreview = message_content
+            ? message_content.substring(0, 80) + (message_content.length > 80 ? '…' : '')
+            : message_type !== 'text' ? `[${message_type}]` : '';
+          await ns.create(userId, {
+            type:      'message',
+            severity:  'info',
+            title:     'Yeni mesaj',
+            body:      msgPreview || null,
+            metadata:  { session_id, phone_number_id: phoneNumberId, message_id: newMessage.id, message_type },
+            actionUrl: `/chat/${session_id}`,
+            channels:  ['in_app'],
+          });
+        }
+      } catch {}
+    }
+  }
+
+  // Push bildirimi (kullanıcı offline ise) — silent modda yok.
   const room     = io.sockets.adapter.rooms.get(`user_${userId}`);
   const isOnline = room && room.size > 0;
-  if (!isOnline && senderType === 'customer') {
+  if (!silent && !isOnline && senderType === 'customer') {
     let senderName = session_id || 'Yeni mesaj';
     try {
       const nameRes = await pool.query(`SELECT name FROM "${userId}_people" WHERE id = $1`, [personId]);

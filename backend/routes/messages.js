@@ -14,6 +14,7 @@ const { getUserDEK, encryptText, decryptText, encryptJSON, decryptJSON, encryptF
 const { logFromRequest, ACTIONS } = require('../utils/auditLogger');
 const { validateWebhookUrl, validateWebhookUrlStrict } = require('../utils/webhookValidator');
 const evolutionService = require('../services/evolutionService');
+const historySync = require('../services/evolutionHistorySync');
 const { processIncomingMessage } = require('../services/incomingMessageProcessor');
 const { generateApiKey } = require('../utils/generators');
 
@@ -2455,6 +2456,98 @@ router.post('/phone-numbers/:id/reconnect', verifyToken, async (req, res) => {
       error: 'Bağlantı isteği gönderilemedi: ' + error.message,
       evolution_status: error.evolutionStatus || null,
       evolution_data:   error.evolutionData || null,
+    });
+  }
+});
+
+/**
+ * POST /api/messages/phone-numbers/:id/sync-chats
+ * Evolution'daki konuşma listesini {id}_people tablosuna upsert eder.
+ * Yeni kişiler history_synced_at=NULL ile girer (UI "gri/henüz açılmamış").
+ */
+router.post('/phone-numbers/:id/sync-chats', verifyToken, async (req, res) => {
+  const phoneId = parseInt(req.params.id, 10);
+  if (!phoneId) return res.status(400).json({ error: 'Geçersiz hat ID' });
+
+  try {
+    const { rows } = await pool.query(
+      `SELECT id, name, connection_type, evolution_instance_name,
+              evolution_instance_key, connection_status
+       FROM phone_numbers WHERE id = $1 AND user_id = $2 AND is_active = TRUE`,
+      [phoneId, req.user.id]
+    );
+    if (rows.length === 0) return res.status(404).json({ error: 'Hat bulunamadı' });
+
+    const phone = rows[0];
+    if (phone.connection_type !== 'evolution_qr') {
+      return res.status(400).json({ error: 'Bu özellik yalnızca Evolution hatları için' });
+    }
+    if (phone.connection_status !== 'open') {
+      return res.status(409).json({ error: 'Hat şu an bağlı değil' });
+    }
+
+    const result = await historySync.syncChatList(pool, req.user.id, phone);
+    res.json({ success: true, ...result });
+  } catch (error) {
+    console.error('[sync-chats] Hata:', error.message);
+    res.status(502).json({
+      error: 'Kişi senkronizasyonu başarısız: ' + error.message,
+      evolution_status: error.evolutionStatus || null,
+    });
+  }
+});
+
+/**
+ * POST /api/messages/phone-numbers/:id/sync-person
+ * Tek kişi için Evolution mesaj geçmişini çeker ve DB'ye yazar.
+ * Body: { session_id, limit?, maxPages? }
+ * Idempotent — whatsapp_message_id UNIQUE olduğu için tekrar çağrıda duplicate
+ * INSERT olmaz.
+ */
+router.post('/phone-numbers/:id/sync-person', verifyToken, async (req, res) => {
+  const phoneId = parseInt(req.params.id, 10);
+  if (!phoneId) return res.status(400).json({ error: 'Geçersiz hat ID' });
+  const { session_id, limit, maxPages } = req.body || {};
+  if (!session_id) return res.status(400).json({ error: 'session_id gerekli' });
+
+  try {
+    const { rows } = await pool.query(
+      `SELECT id, name, connection_type, evolution_instance_name,
+              evolution_instance_key, connection_status
+       FROM phone_numbers WHERE id = $1 AND user_id = $2 AND is_active = TRUE`,
+      [phoneId, req.user.id]
+    );
+    if (rows.length === 0) return res.status(404).json({ error: 'Hat bulunamadı' });
+
+    const phone = rows[0];
+    if (phone.connection_type !== 'evolution_qr') {
+      return res.status(400).json({ error: 'Bu özellik yalnızca Evolution hatları için' });
+    }
+    if (phone.connection_status !== 'open') {
+      return res.status(409).json({ error: 'Hat şu an bağlı değil' });
+    }
+
+    const personRes = await pool.query(
+      `SELECT id, session_id FROM "${req.user.id}_people" WHERE session_id = $1 AND phone_number_id = $2`,
+      [session_id, phoneId]
+    );
+    if (personRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Kişi bulunamadı (önce sync-chats çalıştırın)' });
+    }
+
+    const result = await historySync.syncMessagesForPerson(
+      { pool, io: req.app.get('io'), app: req.app },
+      req.user.id,
+      phone,
+      personRes.rows[0],
+      { limit, maxPages }
+    );
+    res.json({ success: true, ...result });
+  } catch (error) {
+    console.error('[sync-person] Hata:', error.message);
+    res.status(502).json({
+      error: 'Mesaj senkronizasyonu başarısız: ' + error.message,
+      evolution_status: error.evolutionStatus || null,
     });
   }
 });

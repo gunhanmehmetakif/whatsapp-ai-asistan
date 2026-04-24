@@ -245,6 +245,77 @@ async function sendAudio(instanceName, instanceKey, number, audioBase64) {
 }
 
 /**
+ * Instance'a ait tüm sohbetleri getirir (geçmiş senkron için).
+ * Response: [{ id, remoteJid, pushName, profilePicUrl, updatedAt, unreadCount,
+ * lastMessage, isSaved, ... }]
+ */
+async function findChats(instanceName, instanceKey) {
+  try {
+    const res = await axios.post(`${BASE()}/chat/findChats/${instanceName}`, {}, {
+      headers: { apikey: instanceKey || GKEY(), 'Content-Type': 'application/json' },
+      timeout: 30000,
+      maxContentLength: 50 * 1024 * 1024,
+      maxBodyLength:    50 * 1024 * 1024,
+    });
+    return Array.isArray(res.data) ? res.data : [];
+  } catch (err) {
+    if (err.response) throw wrapEvoError(err, 'findChats');
+    throw err;
+  }
+}
+
+/**
+ * Bir remoteJid için sayfalı mesaj geçmişi.
+ * @param {string} remoteJid — ör. "905xxxxxxxxx@s.whatsapp.net" veya "xxx@g.us"
+ * @param {object} opts.page — 1-based sayfa numarası (varsayılan 1)
+ * @param {object} opts.limit — sayfa başına kayıt sayısı (Evolution'da "offset" alanı)
+ * Response: { messages: { total, pages, currentPage, records: [...] } }
+ * records DESC sıralı (yeni → eski). Her record webhook messages.upsert format'ında.
+ */
+async function findMessages(instanceName, instanceKey, remoteJid, { page = 1, limit = 40 } = {}) {
+  try {
+    const res = await axios.post(`${BASE()}/chat/findMessages/${instanceName}`, {
+      where: { key: { remoteJid } },
+      page,
+      offset: limit,
+    }, {
+      headers: { apikey: instanceKey || GKEY(), 'Content-Type': 'application/json' },
+      timeout: 30000,
+      maxContentLength: 100 * 1024 * 1024,
+      maxBodyLength:    100 * 1024 * 1024,
+    });
+    const m = res.data?.messages;
+    if (!m) return { total: 0, pages: 0, currentPage: page, records: [] };
+    return {
+      total:       m.total       || 0,
+      pages:       m.pages       || 0,
+      currentPage: m.currentPage || page,
+      records:     Array.isArray(m.records) ? m.records : [],
+    };
+  } catch (err) {
+    if (err.response) throw wrapEvoError(err, 'findMessages');
+    throw err;
+  }
+}
+
+/**
+ * Bir numaranın profil fotoğraf URL'ini getirir. Gizlilik ayarına göre null.
+ */
+async function fetchProfilePictureUrl(instanceName, instanceKey, number) {
+  try {
+    const res = await axios.post(`${BASE()}/chat/fetchProfilePictureUrl/${instanceName}`, { number }, {
+      headers: { apikey: instanceKey || GKEY(), 'Content-Type': 'application/json' },
+      timeout: 10000,
+    });
+    return res.data?.profilePictureUrl || null;
+  } catch (err) {
+    if (err.response?.status === 404) return null;
+    if (err.response) throw wrapEvoError(err, 'fetchProfilePictureUrl');
+    throw err;
+  }
+}
+
+/**
  * Bir hat için Evolution instance'ı kur:
  *   1) createInstance — webhook payload'ı atomik gönderilir (v2)
  *   2) setWebhook    — eski sürümler için idempotent ek garanti
@@ -275,4 +346,7 @@ module.exports = {
   sendAudio,
   getBase64FromMedia,
   findWebhook,
+  findChats,
+  findMessages,
+  fetchProfilePictureUrl,
 };

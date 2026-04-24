@@ -11,9 +11,28 @@ const axios   = require('axios');
 const router  = express.Router();
 const pool    = require('../config/database');
 const { processIncomingMessage } = require('../services/incomingMessageProcessor');
+const { parseEvolutionMessage } = require('../services/evolutionMessageParser');
 const systemSettings = require('../services/systemSettings');
 const evolutionService = require('../services/evolutionService');
+const historySync = require('../services/evolutionHistorySync');
 const { getUserDEK, encryptJSON, decryptJSON } = require('../utils/encryption');
+
+// Hat bağlantısı 'open' olduğunda syncChatList'i kendiliğinden tetikle.
+// In-memory cooldown: aynı hat için 5 dakika içinde ikinci kez koşmasın.
+// (Sunucu restart olursa cooldown sıfırlanır — tekrar sync olması zararsız.)
+const autoSyncLastAt = new Map(); // phoneNumberId → ts
+const AUTO_SYNC_COOLDOWN_MS = 5 * 60 * 1000;
+
+function maybeAutoSyncChats(pool, userId, phone) {
+  const now = Date.now();
+  const last = autoSyncLastAt.get(phone.id) || 0;
+  if (now - last < AUTO_SYNC_COOLDOWN_MS) return;
+  autoSyncLastAt.set(phone.id, now);
+  // Fire-and-forget: cevabı bekletmesin; hatayı logla.
+  historySync.syncChatList(pool, userId, phone)
+    .then(r => console.log(`[autoSync] hat=${phone.id} added=${r.added} updated=${r.updated}`))
+    .catch(err => console.error(`[autoSync] hat=${phone.id} başarısız:`, err.message));
+}
 
 // Bilinmeyen/hatalı Evolution webhook payload'larını debug amaçlı n8n'e forward eder.
 // EVOLUTION_DEBUG_WEBHOOK_URL set edilmemişse no-op. Fire-and-forget: response'u bekletmez.
@@ -117,190 +136,78 @@ router.post('/', evolutionAuth, async (req, res) => {
 // ─── MESSAGES_UPSERT ─────────────────────────────────────────────────────────
 
 async function handleMessagesUpsert(app, pool, io, userId, phoneNumberId, phoneName, data, req, instanceName, instanceKey) {
-  if (!data) return;
-  const { key, message, messageType, quoted } = data;
-  if (!key || !message) return;
+  const parsed = parseEvolutionMessage(data);
 
-  const push_name         = data.pushName || null;
-  const message_timestamp = typeof data.messageTimestamp === 'number' ? data.messageTimestamp : null;
-
-  const session_id  = key.remoteJid;
-  const fromMe      = key.fromMe === true;
-  const mesaj_id    = key.id;
-  const sender_type = fromMe ? 'self' : 'customer';
-
-  // Grup ve status broadcast mesajlarını atla — ikisi de kişi listesine
-  // karışırsa UX karmaşıklaşır, KVKK/şifreleme tarafında da anlam taşımaz.
-  if (!session_id || session_id === 'status@broadcast' || session_id.endsWith('@g.us')) {
+  if (parsed.kind === 'ignore') {
+    // no_key_or_message / broadcast / no_remote_jid — sessizce atla.
     return;
   }
 
-  // Reaction (emoji tepkisi) — tipik mesaj değil, mevcut mesaja eklenir.
-  if (messageType === 'reactionMessage' && message?.reactionMessage) {
-    await handleReactionUpsert(pool, io, userId, phoneNumberId, session_id, message.reactionMessage, fromMe);
+  if (parsed.kind === 'reaction') {
+    if (!parsed.target_wa_id) return;
+    await handleReactionUpsert(
+      pool, io, userId, phoneNumberId, parsed.session_id,
+      { key: { id: parsed.target_wa_id }, text: parsed.emoji },
+      parsed.fromMe
+    );
     return;
+  }
+
+  if (parsed.unknownType && req) {
+    forwardUnknown(`unknown_messageType:${data.messageType}`, req);
   }
 
   // Echo short-circuit: kendi gönderdiğimiz mesaj (fromMe=true) Evolution
   // tarafından webhook'a geri gelebiliyor. whatsapp_message_id UNIQUE olduğu
   // için DB'de çakışmıyor ama base64 decrypt / R2 upload gereksiz çalışıyor.
-  // DB'de zaten varsa erken çık.
-  if (fromMe && mesaj_id) {
+  if (parsed.fromMe && parsed.mesaj_id) {
     const existing = await pool.query(
       `SELECT 1 FROM "${userId}_chat" WHERE whatsapp_message_id = $1 LIMIT 1`,
-      [mesaj_id]
+      [parsed.mesaj_id]
     );
     if (existing.rows.length > 0) return;
   }
 
-  // Evolution v2 (base64=true) ile gelen ham içerik:
-  // - data.message.base64           (en yaygın)
-  // - data.message.{type}.base64    (bazı sürümlerde)
-  let normalizedType    = 'text';
-  let message_content   = null;
-  let file_url          = null;
-  let file_name         = null;
-  let file_type         = null;
-  let file_base64       = null;
-  let latitude          = null;
-  let longitude         = null;
-  let location_name_val = null;
-
-  const typedNode = message?.[messageType] || null;
-
-  switch (messageType) {
-    case 'conversation':
-      normalizedType  = 'text';
-      message_content = message.conversation || null;
-      break;
-    case 'extendedTextMessage':
-      normalizedType  = 'text';
-      message_content = message.extendedTextMessage?.text || null;
-      break;
-    case 'imageMessage':
-      normalizedType  = 'image';
-      file_url        = typedNode?.url || null;
-      file_type       = typedNode?.mimetype || 'image/jpeg';
-      message_content = typedNode?.caption || null;
-      break;
-    case 'documentMessage':
-    case 'documentWithCaptionMessage': {
-      const docNode = message.documentMessage
-        || message.documentWithCaptionMessage?.message?.documentMessage
-        || null;
-      normalizedType = 'file';
-      file_url       = docNode?.url || null;
-      file_name      = docNode?.fileName || null;
-      file_type      = docNode?.mimetype || 'application/octet-stream';
-      message_content = docNode?.caption || null;
-      break;
-    }
-    case 'audioMessage':
-      // Evolution v2'de pttMessage diye ayrı bir tip yok; sesli not da
-      // audioMessage olarak gelir, typedNode.ptt=true ile ayırt edilir.
-      normalizedType  = 'audio';
-      file_url        = typedNode?.url || null;
-      file_type       = typedNode?.mimetype || 'audio/ogg';
-      break;
-    case 'videoMessage':
-      normalizedType  = 'video';
-      file_url        = typedNode?.url || null;
-      file_type       = typedNode?.mimetype || 'video/mp4';
-      message_content = typedNode?.caption || null;
-      break;
-    case 'stickerMessage':
-      normalizedType  = 'sticker';
-      file_url        = typedNode?.url || null;
-      file_type       = typedNode?.mimetype || 'image/webp';
-      break;
-    case 'locationMessage':
-      normalizedType    = 'location';
-      latitude          = typedNode?.degreesLatitude;
-      longitude         = typedNode?.degreesLongitude;
-      location_name_val = typedNode?.name || null;
-      break;
-    case 'contactMessage':
-    case 'contactsArrayMessage': {
-      // Kişi kartı — displayName ve ham vcard'ı text olarak sakla. UI daha
-      // sonra vcard parse edip numara/isim gösterebilir.
-      normalizedType = 'text';
-      const contactNode = message.contactMessage || message.contactsArrayMessage?.contacts?.[0] || null;
-      const displayName = contactNode?.displayName || '';
-      const vcard       = contactNode?.vcard || '';
-      message_content = displayName && vcard
-        ? `📇 ${displayName}\n${vcard}`
-        : (displayName || vcard || '[Kişi kartı]');
-      break;
-    }
-    default:
-      normalizedType  = 'text';
-      message_content = '[Desteklenmeyen mesaj tipi]';
-      if (req) forwardUnknown(`unknown_messageType:${messageType}`, req);
-  }
-
-  // Base64 yakalama: Evolution v2 base64 etkinse ham binary buradan gelir.
-  // WhatsApp medya URL'leri AES ile şifreli olduğu için file_url'i indirmeye
-  // çalışmak işe yaramaz; base64 önceliklidir.
-  if (['image', 'file', 'video', 'audio', 'sticker'].includes(normalizedType)) {
-    file_base64 = message?.base64
-      || typedNode?.base64
-      || data?.message?.mediaBase64
-      || data?.base64
-      || null;
-
-    // Fallback: büyük medyada (video, döküman) Evolution payload'a base64 iliştirmez.
-    // getBase64FromMediaMessage endpoint'i dosyayı sunucu tarafında decrypt edip
-    // base64 döner. Bu, video/ses mesajlarının bozuk inmesini engeller.
+  // Medya base64 fallback — büyük dosyalarda webhook'ta base64 gelmez; Evolution
+  // sunucu tarafında decrypt edip ham binary'yi döndürsün. WhatsApp CDN URL'si
+  // AES şifreli olduğundan base64 elde edilemezse file_url düşürülür.
+  let file_url    = parsed.file_url;
+  let file_base64 = parsed.file_base64;
+  if (['image', 'file', 'video', 'audio', 'sticker'].includes(parsed.normalizedType)) {
     if (!file_base64 && instanceName) {
       try {
         file_base64 = await evolutionService.getBase64FromMedia(instanceName, instanceKey, {
-          key,
-          message,
-          messageType,
+          key:         parsed.rawKey,
+          message:     parsed.rawMessage,
+          messageType: parsed.rawMessageType,
         });
       } catch (e) {
         console.error('[evolutionWebhook] getBase64FromMedia başarısız:', e.message);
       }
     }
-
-    // WhatsApp CDN URL'si AES şifreli; base64 elde edilemediyse URL'i düşür ki
-    // processor ham şifreli binary'yi R2'ye yazmasın.
     if (!file_base64 && file_url && /(?:mmg\.whatsapp\.net|\.whatsapp\.net|media\.whatsapp)/.test(file_url)) {
-      console.warn('[evolutionWebhook] Medya decrypt edilemedi, dosya atlanıyor (wa_id=', key?.id, ')');
+      console.warn('[evolutionWebhook] Medya decrypt edilemedi, dosya atlanıyor (wa_id=', parsed.mesaj_id, ')');
       file_url = null;
     }
   }
 
-  // contextInfo.stanzaId — Evolution v2'de reply bilgisi genelde tipin içindeki
-  // contextInfo'da, ama `conversation` gibi düz-string tiplerde üst seviyede
-  // (data.contextInfo) geliyor. İki yeri de tara.
-  const ctxInfo =
-       (typedNode && typeof typedNode === 'object' ? typedNode.contextInfo : null)
-    || message?.extendedTextMessage?.contextInfo
-    || message?.imageMessage?.contextInfo
-    || message?.videoMessage?.contextInfo
-    || message?.audioMessage?.contextInfo
-    || message?.documentMessage?.contextInfo
-    || data?.contextInfo
-    || null;
-  const context_id = ctxInfo?.stanzaId || quoted?.key?.id || null;
-
   await processIncomingMessage(pool, io, app, userId, phoneNumberId, {
-    session_id,
-    message_type:    normalizedType,
-    message_content,
-    sender_type,
-    mesaj_id,
-    context_id,
+    session_id:      parsed.session_id,
+    is_group:        parsed.is_group,
+    message_type:    parsed.normalizedType,
+    message_content: parsed.message_content,
+    sender_type:     parsed.sender_type,
+    mesaj_id:        parsed.mesaj_id,
+    context_id:      parsed.context_id,
     file_url,
     file_base64,
-    file_name,
-    file_type,
-    latitude,
-    longitude,
-    location_name:   location_name_val,
-    push_name,
-    message_timestamp,
+    file_name:       parsed.file_name,
+    file_type:       parsed.file_type,
+    latitude:        parsed.latitude,
+    longitude:       parsed.longitude,
+    location_name:   parsed.location_name,
+    push_name:       parsed.push_name,
+    message_timestamp: parsed.message_timestamp,
   }, phoneName);
 }
 
@@ -319,6 +226,22 @@ async function handleConnectionUpdate(pool, io, userId, phoneNumberId, data, app
     `UPDATE phone_numbers SET connection_status = $1, connection_status_reason = $2, connection_status_at = NOW() WHERE id = $3`,
     [status, statusReason || null, phoneNumberId]
   );
+
+  // Bağlantı açıldığında kişi listesini arka planda Evolution'dan çek.
+  if (status === 'open') {
+    try {
+      const { rows } = await pool.query(
+        `SELECT id, name, evolution_instance_name, evolution_instance_key
+           FROM phone_numbers WHERE id = $1`,
+        [phoneNumberId]
+      );
+      if (rows[0]?.evolution_instance_name) {
+        maybeAutoSyncChats(pool, userId, rows[0]);
+      }
+    } catch (e) {
+      console.error('[autoSync] phone lookup başarısız:', e.message);
+    }
+  }
 
   // QR üretildiğinde frontend'e canlı push — modalı açık kullanıcı polling
   // yapmadan yeni QR'i görür.

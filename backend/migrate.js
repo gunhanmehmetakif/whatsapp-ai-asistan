@@ -103,25 +103,29 @@ BEGIN
     -- {id}_people: Kişiler / Konuşma listesi
     EXECUTE format('
         CREATE TABLE IF NOT EXISTS "%s_people" (
-            id              SERIAL PRIMARY KEY,
-            session_id      VARCHAR(255),
-            phone_number_id INTEGER,
-            name            VARCHAR(255),
-            bilgi           TEXT,
-            rol             VARCHAR(100),
-            last_message_at TIMESTAMP,
-            is_favorite     BOOLEAN DEFAULT FALSE,
-            is_archived     BOOLEAN DEFAULT FALSE,
-            is_muted        BOOLEAN DEFAULT FALSE,
-            is_pinned       BOOLEAN DEFAULT FALSE,
-            is_blocked      BOOLEAN DEFAULT FALSE,
-            archived_at     TIMESTAMP NULL,
-            muted_at        TIMESTAMP NULL,
-            pinned_at       TIMESTAMP NULL,
-            blocked_at      TIMESTAMP NULL,
-            unread_count    INTEGER NOT NULL DEFAULT 0,
-            created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            updated_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            id                  SERIAL PRIMARY KEY,
+            session_id          VARCHAR(255),
+            phone_number_id     INTEGER,
+            name                VARCHAR(255),
+            bilgi               TEXT,
+            rol                 VARCHAR(100),
+            last_message_at     TIMESTAMP,
+            is_favorite         BOOLEAN DEFAULT FALSE,
+            is_archived         BOOLEAN DEFAULT FALSE,
+            is_muted            BOOLEAN DEFAULT FALSE,
+            is_pinned           BOOLEAN DEFAULT FALSE,
+            is_blocked          BOOLEAN DEFAULT FALSE,
+            is_group            BOOLEAN NOT NULL DEFAULT FALSE,
+            archived_at         TIMESTAMP NULL,
+            muted_at            TIMESTAMP NULL,
+            pinned_at           TIMESTAMP NULL,
+            blocked_at          TIMESTAMP NULL,
+            unread_count        INTEGER NOT NULL DEFAULT 0,
+            history_synced_at   TIMESTAMP NULL,
+            history_exhausted   BOOLEAN NOT NULL DEFAULT FALSE,
+            profile_pic_url     TEXT NULL,
+            created_at          TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at          TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )', NEW.id);
 
     EXECUTE format('CREATE UNIQUE INDEX IF NOT EXISTS idx_%s_people_session_phone ON "%s_people"(session_id, phone_number_id) WHERE session_id IS NOT NULL', NEW.id, NEW.id);
@@ -215,25 +219,29 @@ BEGIN
 
     EXECUTE format('
         CREATE TABLE IF NOT EXISTS "%s_people" (
-            id              SERIAL PRIMARY KEY,
-            session_id      VARCHAR(255),
-            phone_number_id INTEGER,
-            name            VARCHAR(255),
-            bilgi           TEXT,
-            rol             VARCHAR(100),
-            last_message_at TIMESTAMP,
-            is_favorite     BOOLEAN DEFAULT FALSE,
-            is_archived     BOOLEAN DEFAULT FALSE,
-            is_muted        BOOLEAN DEFAULT FALSE,
-            is_pinned       BOOLEAN DEFAULT FALSE,
-            is_blocked      BOOLEAN DEFAULT FALSE,
-            archived_at     TIMESTAMP NULL,
-            muted_at        TIMESTAMP NULL,
-            pinned_at       TIMESTAMP NULL,
-            blocked_at      TIMESTAMP NULL,
-            unread_count    INTEGER NOT NULL DEFAULT 0,
-            created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            updated_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            id                  SERIAL PRIMARY KEY,
+            session_id          VARCHAR(255),
+            phone_number_id     INTEGER,
+            name                VARCHAR(255),
+            bilgi               TEXT,
+            rol                 VARCHAR(100),
+            last_message_at     TIMESTAMP,
+            is_favorite         BOOLEAN DEFAULT FALSE,
+            is_archived         BOOLEAN DEFAULT FALSE,
+            is_muted            BOOLEAN DEFAULT FALSE,
+            is_pinned           BOOLEAN DEFAULT FALSE,
+            is_blocked          BOOLEAN DEFAULT FALSE,
+            is_group            BOOLEAN NOT NULL DEFAULT FALSE,
+            archived_at         TIMESTAMP NULL,
+            muted_at            TIMESTAMP NULL,
+            pinned_at           TIMESTAMP NULL,
+            blocked_at          TIMESTAMP NULL,
+            unread_count        INTEGER NOT NULL DEFAULT 0,
+            history_synced_at   TIMESTAMP NULL,
+            history_exhausted   BOOLEAN NOT NULL DEFAULT FALSE,
+            profile_pic_url     TEXT NULL,
+            created_at          TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at          TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )', p_user_id);
 
     EXECUTE format('CREATE UNIQUE INDEX IF NOT EXISTS idx_%s_people_session_phone ON "%s_people"(session_id, phone_number_id) WHERE session_id IS NOT NULL', p_user_id, p_user_id);
@@ -1064,6 +1072,44 @@ CREATE TABLE IF NOT EXISTS system_settings (
 );
 INSERT INTO system_settings (key, value) VALUES ('evolution_debug_mirror_all', 'false'::jsonb)
   ON CONFLICT (key) DO NOTHING;
+`,
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 24. EVOLUTION HISTORY SYNC — {id}_people tablosuna geçmiş senkron kolonları
+//     history_synced_at  → null ise kişi hiç senkron edilmemiş (UI: gri göster)
+//     history_exhausted  → true ise Evolution'da da daha eski mesaj yok
+//     profile_pic_url    → Evolution fetchProfilePictureUrl sonucu (şifreli)
+//     is_group           → @g.us konuşması (grup), UI badge için
+// ═══════════════════════════════════════════════════════════════════════════
+`
+DO $$
+DECLARE r RECORD;
+BEGIN
+  FOR r IN SELECT id FROM users WHERE role = 'user' LOOP
+    EXECUTE format(
+      'ALTER TABLE IF EXISTS %I ADD COLUMN IF NOT EXISTS history_synced_at TIMESTAMP NULL',
+      r.id || '_people'
+    );
+    EXECUTE format(
+      'ALTER TABLE IF EXISTS %I ADD COLUMN IF NOT EXISTS history_exhausted BOOLEAN NOT NULL DEFAULT FALSE',
+      r.id || '_people'
+    );
+    EXECUTE format(
+      'ALTER TABLE IF EXISTS %I ADD COLUMN IF NOT EXISTS profile_pic_url TEXT NULL',
+      r.id || '_people'
+    );
+    EXECUTE format(
+      'ALTER TABLE IF EXISTS %I ADD COLUMN IF NOT EXISTS is_group BOOLEAN NOT NULL DEFAULT FALSE',
+      r.id || '_people'
+    );
+    -- Mevcut kayıtları session_id suffix'ine göre backfill et (geçmişte
+    -- @g.us skip ediliyordu, teoride hiç kayıt yok ama idempotent olsun).
+    EXECUTE format(
+      'UPDATE %I SET is_group = TRUE WHERE session_id LIKE ''%%@g.us'' AND is_group = FALSE',
+      r.id || '_people'
+    );
+  END LOOP;
+END $$;
 `,
 
 ];
