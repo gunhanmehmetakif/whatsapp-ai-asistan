@@ -271,14 +271,17 @@ async function handleMessagesUpsert(app, pool, io, userId, phoneNumberId, phoneN
     }
   }
 
-  // contextInfo.stanzaId — Evolution v2'de reply bilgisi tipin içindeki contextInfo'da.
+  // contextInfo.stanzaId — Evolution v2'de reply bilgisi genelde tipin içindeki
+  // contextInfo'da, ama `conversation` gibi düz-string tiplerde üst seviyede
+  // (data.contextInfo) geliyor. İki yeri de tara.
   const ctxInfo =
-       typedNode?.contextInfo
+       (typedNode && typeof typedNode === 'object' ? typedNode.contextInfo : null)
     || message?.extendedTextMessage?.contextInfo
     || message?.imageMessage?.contextInfo
     || message?.videoMessage?.contextInfo
     || message?.audioMessage?.contextInfo
     || message?.documentMessage?.contextInfo
+    || data?.contextInfo
     || null;
   const context_id = ctxInfo?.stanzaId || quoted?.key?.id || null;
 
