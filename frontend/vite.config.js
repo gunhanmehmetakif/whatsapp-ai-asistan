@@ -31,8 +31,8 @@ export default defineConfig({
       registerType: 'autoUpdate',
       injectRegister: 'auto',
       manifest: {
-        name: 'Sohbet Paneli',
-        short_name: 'Sohbet',
+        name: 'WhatsApp AI Asistan',
+        short_name: 'WhatsApp AI Asistan',
         description: 'WhatsApp mesaj yönetim paneli',
         theme_color: '#10b981',
         background_color: '#f3f4f6',

@@ -1,7 +1,7 @@
 {
-  "name": "sohbet-paneli-backend",
+  "name": "whatsapp-ai-asistan-backend",
   "version": "1.0.0",
-  "description": "Sohbet Paneli Backend API",
+  "description": "WhatsApp AI Asistan backend API",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

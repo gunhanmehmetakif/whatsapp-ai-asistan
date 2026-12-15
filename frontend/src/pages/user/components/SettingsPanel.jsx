@@ -99,7 +99,7 @@ const SettingsPanel = ({ setViewMode, selectedCategory, setSelectedCategory, use
 
         {/* Version */}
         <div className="px-6 py-3 text-center">
-          <span className="text-[11px] text-gray-400 dark:text-gray-600">Kodbox Sohbet v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '?'}</span>
+          <span className="text-[11px] text-gray-400 dark:text-gray-600">WhatsApp AI Asistan v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '?'}</span>
         </div>
       </div>
     </section>

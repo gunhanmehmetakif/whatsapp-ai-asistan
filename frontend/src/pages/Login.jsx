@@ -404,7 +404,7 @@ const Login = () => {
 
       {/* Footer */}
       <footer className="py-4 sm:py-6 text-center text-zinc-400 text-xs">
-        <p>© 2024 <span className="font-semibold text-zinc-500 dark:text-zinc-300">Kodbox</span>. Tüm hakları saklıdır.</p>
+        <p>© 2024 <span className="font-semibold text-zinc-500 dark:text-zinc-300">AI Asistan</span>. Tüm hakları saklıdır.</p>
         <div className="mt-2 flex justify-center gap-4 flex-wrap">
           <a href="/kvkk-aydinlatma" target="_blank" className="hover:text-[#19b319] transition-colors">KVKK Aydınlatma</a>
           <span>•</span>

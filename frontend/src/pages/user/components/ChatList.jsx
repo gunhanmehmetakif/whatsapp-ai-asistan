@@ -1,6 +1,6 @@
 import { Search, MessageSquarePlus, Loader2, Phone, Users } from 'lucide-react';
 import MobileMenuButton from '../../../components/MobileMenuButton';
-import { formatMessageTime } from '../utils/chatUtils';
+import { formatMessageTime, formatContact } from '../utils/chatUtils';
 
 // Hat badge renkleri (index bazlı)
 const PHONE_COLORS = [
@@ -51,7 +51,7 @@ const ChatItem = ({ chat, isSelected, onSelect, onContextMenu, renderLastMessage
       <div className="flex-1 min-w-0">
         <div className="flex justify-between items-baseline mb-0.5">
           <div className="flex items-center gap-2 flex-1 min-w-0">
-            <h3 className="font-medium text-base truncate text-gray-900 dark:text-d-text">{chat.name || chat.session_id}</h3>
+            <h3 className="font-medium text-base truncate text-gray-900 dark:text-d-text">{chat.name || formatContact(chat.session_id)}</h3>
             {chat.is_pinned && (
               <svg className="w-3.5 h-3.5 text-gray-500 dark:text-d-muted shrink-0" fill="currentColor" viewBox="0 0 24 24">
                 <path d="M16,12V4H17V2H7V4H8V12L6,14V16H11.2V22H12.8V16H18V14L16,12Z"/>

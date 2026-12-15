@@ -10,9 +10,10 @@ const pool = require('../config/database');
 const { hashApiKey } = require('../utils/generators');
 
 // İzin verilen IP'ler: sunucu public IP + Docker/localhost iç ağlar
-const ALLOWED_IPS = (process.env.WEBHOOK_ALLOWED_IPS || '203.0.113.10')
+const ALLOWED_IPS = (process.env.WEBHOOK_ALLOWED_IPS || '')
   .split(',')
-  .map(ip => ip.trim());
+  .map(ip => ip.trim())
+  .filter(Boolean);
 
 // IP'nin izin verilen aralıkta olup olmadığını kontrol et
 const isAllowedIP = (ip) => {

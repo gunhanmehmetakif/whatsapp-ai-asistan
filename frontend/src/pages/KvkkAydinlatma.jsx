@@ -24,12 +24,12 @@ const KvkkAydinlatma = () => {
           <section>
             <h2 className="text-lg font-bold text-zinc-900 dark:text-zinc-100 mb-3">1. Veri Sorumlusu / Veri İşleyen</h2>
             <p className="text-zinc-700 dark:text-zinc-300">
-              <strong>Kodbox</strong> olarak, 6698 sayılı Kişisel Verilerin Korunması Kanunu ("KVKK") kapsamında, 
+              <strong>WhatsApp AI Asistan</strong> olarak, 6698 sayılı Kişisel Verilerin Korunması Kanunu ("KVKK") kapsamında, 
               sohbet panelimizi kullanan firma çalışanlarının kişisel verilerini aşağıda açıklanan amaçlarla ve 
               hukuki sebeplere dayalı olarak işlemekteyiz.
             </p>
             <p className="text-zinc-700 dark:text-zinc-300">
-              Kodbox, firmanızın müşterileriyle yürüttüğü WhatsApp iletişiminde <strong>veri işleyen</strong> konumundadır. 
+              WhatsApp AI Asistan, firmanızın müşterileriyle yürüttüğü WhatsApp iletişiminde <strong>veri işleyen</strong> konumundadır. 
               Panel kullanıcıları (firma çalışanları) açısından ise işlenen kişisel veriler bakımından aydınlatma 
               yükümlülüğünü yerine getirmektedir.
             </p>
@@ -169,7 +169,7 @@ const KvkkAydinlatma = () => {
             <h2 className="text-lg font-bold text-zinc-900 dark:text-zinc-100 mb-3">9. Başvuru Yöntemi</h2>
             <p className="text-zinc-700 dark:text-zinc-300">
               Yukarıdaki haklarınızı kullanmak için panel içindeki <strong>Destek</strong> bölümünden 
-              veya <strong>info@kodbox.com.tr</strong> e-posta adresi aracılığıyla bizimle iletişime geçebilirsiniz.
+              veya <strong>iletisim@example.com</strong> e-posta adresi aracılığıyla bizimle iletişime geçebilirsiniz.
             </p>
             <p className="text-zinc-700 dark:text-zinc-300">
               Başvurularınız en geç 30 (otuz) gün içinde sonuçlandırılacaktır. İşlemin ayrıca bir maliyeti 

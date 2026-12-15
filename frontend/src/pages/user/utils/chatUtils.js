@@ -62,3 +62,11 @@ export const checkCanSendMessage = (selectedSession, connectionType) => {
   const diffHours = (now - lastMessageTime) / (1000 * 60 * 60);
   return diffHours <= 24;
 };
+
+// Readable label for a contact without a saved name: "905551234567@s.whatsapp.net" -> "+90 555 123 45 67"
+export const formatContact = (sessionId) => {
+  if (!sessionId || sessionId.endsWith('@g.us')) return sessionId || '';
+  const d = sessionId.replace(/@.*$/, '').replace(/\D/g, '');
+  if (d.length === 12 && d.startsWith('90')) return `+90 ${d.slice(2, 5)} ${d.slice(5, 8)} ${d.slice(8, 10)} ${d.slice(10)}`;
+  return d ? `+${d}` : sessionId;
+};

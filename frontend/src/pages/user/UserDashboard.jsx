@@ -428,7 +428,7 @@ const UserDashboard = () => {
           phone_number_name: matchedPhone?.name || null,
           phone_number_phone: matchedPhone?.phone || null,
           connection_type: matchedPhone?.connection_type || null,
-          name: message.session_id,
+          name: null,
           last_message_at: message.zaman || new Date().toISOString(),
           last_message_data: {
             mesaj: message.mesaj,
@@ -1379,7 +1379,7 @@ const UserDashboard = () => {
                       <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
                         <path d="M12,1L3,5V11C3,16.55 6.84,21.74 12,23C17.16,21.74 21,16.55 21,11V5L12,1Z"/>
                       </svg>
-                      Mesajlarınız uçtan uca şifreli
+                      Mesajlarınız şifreli saklanır
                     </div>
                   </div>
                 </div>

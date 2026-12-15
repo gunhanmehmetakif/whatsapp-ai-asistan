@@ -134,7 +134,7 @@ const Navbar = () => {
                 <path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H6l-2 2V4h16v12z" />
               </svg>
             </div>
-            <span className="font-bold text-zinc-800 dark:text-zinc-100">Kodbox</span>
+            <span className="font-bold text-zinc-800 dark:text-zinc-100">AI Asistan</span>
           </div>
           <button
             type="button"
@@ -188,7 +188,7 @@ const Navbar = () => {
                 <path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H6l-2 2V4h16v12z" />
               </svg>
             </div>
-            <span className="font-bold text-zinc-800 dark:text-zinc-100 truncate">Kodbox</span>
+            <span className="font-bold text-zinc-800 dark:text-zinc-100 truncate">AI Asistan</span>
           </div>
         )}
         <button

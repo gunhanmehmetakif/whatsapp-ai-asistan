@@ -1,10 +1,10 @@
 #!/bin/bash
-# Kodbox Deployment Script
+# WhatsApp AI Asistan Deployment Script
 # Sunucuda bu scripti çalıştırarak otomatik kurulum yapabilirsiniz
 
 set -e  # Hata olursa dur
 
-echo "🚀 Kodbox Deployment Script"
+echo "🚀 WhatsApp AI Asistan Deployment Script"
 echo "================================"
 
 # Renkli output
@@ -14,10 +14,10 @@ YELLOW='\033[1;33m'
 NC='\033[0m' # No Color
 
 # Değişkenler
-PROJECT_DIR="/var/www/kodbox"
+PROJECT_DIR="/var/www/ai-asistan"
 BACKEND_DIR="$PROJECT_DIR/backend"
 FRONTEND_DIR="$PROJECT_DIR/frontend"
-FRONTEND_BUILD_DIR="/var/www/kodbox-frontend"
+FRONTEND_BUILD_DIR="/var/www/ai-asistan-frontend"
 
 # 1. Gerekli paketleri kontrol et
 echo -e "${YELLOW}📦 Gerekli paketler kontrol ediliyor...${NC}"
@@ -44,7 +44,7 @@ if [ ! -f "$BACKEND_DIR/.env" ]; then
     echo -e "${YELLOW}Örnek .env dosyası oluşturuluyor...${NC}"
     cat > $BACKEND_DIR/.env << EOF
 # Database Configuration
-DB_HOST=203.0.113.10
+DB_HOST=localhost
 DB_PORT=5432
 DB_USER=sohbet_paneli
 DB_PASSWORD=YOUR_PASSWORD_HERE
@@ -70,9 +70,9 @@ echo -e "${YELLOW}🚀 Backend başlatılıyor...${NC}"
 cd $BACKEND_DIR
 
 # PM2 listesinde var mı kontrol et
-if pm2 list | grep -q kodbox-backend; then
+if pm2 list | grep -q ai-asistan-backend; then
     echo -e "${YELLOW}🔄 Backend yeniden başlatılıyor...${NC}"
-    pm2 restart kodbox-backend
+    pm2 restart ai-asistan-backend
 else
     echo -e "${YELLOW}▶️  Backend ilk kez başlatılıyor...${NC}"
     pm2 start ecosystem.config.js
@@ -101,11 +101,11 @@ sudo cp -r $FRONTEND_DIR/dist/* $FRONTEND_BUILD_DIR/
 sudo chown -R www-data:www-data $FRONTEND_BUILD_DIR
 
 # 10. Nginx yapılandırma kontrolü
-if [ ! -f "/etc/nginx/sites-available/kodbox" ]; then
+if [ ! -f "/etc/nginx/sites-available/ai-asistan" ]; then
     echo -e "${YELLOW}⚠️  Nginx yapılandırması bulunamadı!${NC}"
     echo -e "${YELLOW}📝 Örnek nginx config oluşturuluyor...${NC}"
     
-    sudo tee /etc/nginx/sites-available/kodbox > /dev/null << 'EOF'
+    sudo tee /etc/nginx/sites-available/ai-asistan > /dev/null << 'EOF'
 server {
     listen 80;
     server_name whatsapp.example.com;
@@ -119,7 +119,7 @@ server {
     ssl_certificate /etc/letsencrypt/live/whatsapp.example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/whatsapp.example.com/privkey.pem;
 
-    root /var/www/kodbox-frontend;
+    root /var/www/ai-asistan-frontend;
     index index.html;
 
     gzip on;
@@ -160,7 +160,7 @@ server {
 }
 EOF
     
-    sudo ln -sf /etc/nginx/sites-available/kodbox /etc/nginx/sites-enabled/
+    sudo ln -sf /etc/nginx/sites-available/ai-asistan /etc/nginx/sites-enabled/
     echo -e "${GREEN}✅ Nginx config oluşturuldu${NC}"
 fi
 
@@ -184,13 +184,13 @@ echo -e "${GREEN}✅ DEPLOYMENT TAMAMLANDI!${NC}"
 echo -e "${GREEN}================================${NC}"
 echo ""
 echo -e "${YELLOW}📊 Backend Durumu:${NC}"
-pm2 status kodbox-backend
+pm2 status ai-asistan-backend
 echo ""
 echo -e "${YELLOW}📊 Nginx Durumu:${NC}"
 sudo systemctl status nginx --no-pager | head -n 5
 echo ""
 echo -e "${YELLOW}🌐 Site URL:${NC} https://whatsapp.example.com"
-echo -e "${YELLOW}📝 Backend Logs:${NC} pm2 logs kodbox-backend"
+echo -e "${YELLOW}📝 Backend Logs:${NC} pm2 logs ai-asistan-backend"
 echo -e "${YELLOW}📝 Nginx Logs:${NC} sudo tail -f /var/log/nginx/error.log"
 echo ""
 echo -e "${GREEN}✨ Deployment başarılı! Hayırlı olsun! ✨${NC}"

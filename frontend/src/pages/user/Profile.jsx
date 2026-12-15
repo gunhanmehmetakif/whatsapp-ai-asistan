@@ -464,7 +464,7 @@ const DataManagementSettings = () => {
       const url = window.URL.createObjectURL(new Blob([response.data]));
       const link = document.createElement('a');
       link.href = url;
-      link.download = `kodbox-verilerim-${Date.now()}.${ext}`;
+      link.download = `ai-asistan-verilerim-${Date.now()}.${ext}`;
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -853,7 +853,7 @@ const Profile = () => {
         {/* Version */}
         <div className="px-6 py-3 text-center border-t border-gray-200 dark:border-d-border">
           <span className="text-[11px] text-gray-400 dark:text-gray-600">
-            Kodbox Sohbet v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '?'}
+            WhatsApp AI Asistan v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '?'}
           </span>
         </div>
       </div>

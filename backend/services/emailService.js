@@ -1,7 +1,8 @@
 const axios = require('axios');
 const pool = require('../config/database');
 
-const WEBHOOK_URL = 'https://n8n.example.com/webhook/kodbox';
+// E-postalar bir otomasyon webhook'u (ör. n8n) üzerinden gider; tanımlı değilse gönderim atlanır
+const WEBHOOK_URL = process.env.MAIL_WEBHOOK_URL;
 
 /**
  * Mail şablonunu veritabanından getir ve değişkenleri değiştir
@@ -37,6 +38,10 @@ async function getEmailTemplate(templateKey, variables) {
  * N8N webhook'una mail gönder
  */
 async function sendEmail(to, subject, html) {
+  if (!WEBHOOK_URL) {
+    console.warn('MAIL_WEBHOOK_URL tanımlı değil, e-posta atlandı:', subject);
+    return { skipped: true };
+  }
   try {
     const response = await axios.post(WEBHOOK_URL, {
       email: to,

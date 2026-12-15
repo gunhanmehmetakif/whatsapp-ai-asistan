@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="610" viewBox="0 0 1200 610" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif">
+  <title>Mesaj nereden gelir, AI ne yapar, yetkili nerede devralır</title>
+  <style>
+    .wire { fill: none; stroke: #cfd6cf; stroke-width: 2; }
+    .flow { fill: none; stroke-width: 2; stroke-dasharray: 6 10; animation: flow 1.2s linear infinite; opacity: .6; }
+    .g { stroke: #19b319; } .v { stroke: #7c3aed; } .o { stroke: #f59e0b; } .d { stroke: #6b7280; }
+    @keyframes flow { to { stroke-dashoffset: -32; } }
+    .card { fill: #fff; stroke: #e3e6e3; }
+    .t { font-size: 16px; font-weight: 700; fill: #16161d; }
+    .s { font-size: 12.5px; fill: #6b7280; }
+    .lab { font-size: 12px; font-weight: 700; }
+    .k { font-size: 11px; font-weight: 700; fill: #9aa3ad; letter-spacing: 1.5px; }
+    .pulse { animation: pulse 3.2s ease-out infinite; transform-origin: 1110px 225px; transform-box: view-box; }
+    @keyframes pulse { 0%, 55% { opacity: 0; transform: scale(.96); } 65% { opacity: .9; } 100% { opacity: 0; transform: scale(1.07); } }
+    .row { animation: row 3.2s infinite; } .r2 { animation-delay: .5s; } .r3 { animation-delay: 1s; }
+    @keyframes row { 0%, 40% { fill: #f4f6f4; } 48%, 62% { fill: #e5f7e5; } 72%, 100% { fill: #f4f6f4; } }
+    .think { animation: think 1.6s ease-in-out infinite; transform-origin: 568px 432px; transform-box: view-box; }
+    @keyframes think { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.12); } }
+  </style>
+  <defs>
+    <filter id="sh" x="-10%" y="-10%" width="120%" height="140%"><feDropShadow dx="0" dy="4" stdDeviation="7" flood-color="#1b2a1b" flood-opacity=".08"/></filter>
+    <path id="pIn"  d="M188 300 L 250 300"/>
+    <path id="pMsg" d="M420 280 C 600 280, 640 178, 800 178"/>
+    <path id="pAI"  d="M420 318 C 470 318, 470 450, 520 450"/>
+    <path id="pR"   d="M720 412 C 790 412, 850 372, 850 312"/>
+    <path id="pO"   d="M720 450 C 820 450, 890 392, 890 312"/>
+    <path id="pT"   d="M720 488 C 850 488, 930 412, 930 312"/>
+    <path id="pP"   d="M980 225 L 1040 225"/>
+    <path id="pBack" d="M1110 300 L 1110 560 L 335 560 L 335 370"/>
+  </defs>
+
+  <rect width="1200" height="610" fill="#f6f4ef"/>
+  <text x="48" y="54" class="k">MESAJ NEREDEN GELİR, AI NE YAPAR, YETKİLİ NEREDE DEVRALIR</text>
+
+  <!-- wires -->
+  <g>
+    <use href="#pIn" class="wire"/><use href="#pMsg" class="wire"/><use href="#pAI" class="wire"/>
+    <use href="#pR" class="wire"/><use href="#pO" class="wire"/><use href="#pT" class="wire"/><use href="#pP" class="wire"/><use href="#pBack" class="wire"/>
+    <use href="#pIn" class="flow g"/><use href="#pMsg" class="flow g"/><use href="#pAI" class="flow v"/>
+    <use href="#pR" class="flow v"/><use href="#pO" class="flow g"/><use href="#pT" class="flow o"/><use href="#pP" class="flow g"/><use href="#pBack" class="flow d"/>
+  </g>
+
+  <!-- moving messages (behind cards) -->
+  <g>
+    <circle r="7" fill="#19b319"><animateMotion dur="3.2s" repeatCount="indefinite" keyPoints="0;1;1" keyTimes="0;0.8;1" calcMode="linear"><mpath href="#pMsg"/></animateMotion></circle>
+    <circle r="7" fill="#7c3aed"><animateMotion dur="3.2s" begin="-0.4s" repeatCount="indefinite" keyPoints="0;1;1" keyTimes="0;0.6;1" calcMode="linear"><mpath href="#pAI"/></animateMotion></circle>
+    <circle r="6" fill="#7c3aed"><animateMotion dur="3.2s" begin="-2.2s" repeatCount="indefinite" keyPoints="0;1;1" keyTimes="0;0.6;1" calcMode="linear"><mpath href="#pR"/></animateMotion></circle>
+    <circle r="6" fill="#19b319"><animateMotion dur="3.2s" begin="-1.6s" repeatCount="indefinite" keyPoints="0;1;1" keyTimes="0;0.6;1" calcMode="linear"><mpath href="#pO"/></animateMotion></circle>
+    <circle r="6" fill="#f59e0b"><animateMotion dur="3.2s" begin="-1s" repeatCount="indefinite" keyPoints="0;1;1" keyTimes="0;0.6;1" calcMode="linear"><mpath href="#pT"/></animateMotion></circle>
+    <circle r="6" fill="#19b319"><animateMotion dur="1.6s" begin="-0.8s" repeatCount="indefinite" keyPoints="0;1;1" keyTimes="0;0.5;1" calcMode="linear"><mpath href="#pP"/></animateMotion></circle>
+    <circle r="6" fill="#6b7280"><animateMotion dur="6.4s" repeatCount="indefinite" keyPoints="0;1;1" keyTimes="0;0.85;1" calcMode="linear"><mpath href="#pBack"/></animateMotion></circle>
+  </g>
+
+  <!-- customer -->
+  <g filter="url(#sh)"><rect x="48" y="230" width="140" height="140" rx="16" class="card"/></g>
+  <rect x="100" y="250" width="36" height="62" rx="8" fill="none" stroke="#16161d" stroke-width="2.2"/>
+  <line x1="112" y1="257" x2="124" y2="257" stroke="#16161d" stroke-width="2.2" stroke-linecap="round"/>
+  <path d="M108 276h20v12h-14l-6 5z" fill="#19b319"/>
+  <text x="118" y="338" class="t" text-anchor="middle">Müşteri</text>
+  <text x="118" y="356" class="s" text-anchor="middle">WhatsApp</text>
+
+  <!-- line -->
+  <g filter="url(#sh)"><rect x="250" y="230" width="170" height="140" rx="16" class="card"/></g>
+  <text x="268" y="262" class="t">WhatsApp hattı</text>
+  <rect x="266" y="276" width="138" height="34" rx="8" fill="#f4f6f4"/>
+  <text x="278" y="292" font-size="12.5" font-weight="600" fill="#16161d">QR hattı</text>
+  <text x="278" y="305" font-size="10.5" fill="#6b7280">Evolution API</text>
+  <rect x="266" y="318" width="138" height="34" rx="8" fill="#f4f6f4"/>
+  <text x="278" y="334" font-size="12.5" font-weight="600" fill="#16161d">Business API</text>
+  <text x="278" y="347" font-size="10.5" fill="#6b7280">n8n köprüsü</text>
+
+  <text x="560" y="212" class="lab" fill="#15803d">her mesaj kaydedilir</text>
+
+  <!-- AI -->
+  <g filter="url(#sh)"><rect x="520" y="380" width="200" height="140" rx="16" fill="#f3efff" stroke="#e2d8ff"/></g>
+  <circle class="think" cx="568" cy="432" r="22" fill="#7c3aed" fill-opacity=".14"/>
+  <g transform="translate(556 420)" fill="none" stroke="#7c3aed" stroke-width="2"><rect x="2" y="6" width="20" height="15" rx="4"/><path d="M12 6V2M8 13h.01M16 13h.01"/></g>
+  <text x="600" y="430" class="t" fill="#4c1d95">AI asistan</text>
+  <text x="600" y="448" class="s">n8n akışı</text>
+  <text x="538" y="480" font-size="11.5" fill="#6d28d9">okur, anlar, karar verir</text>
+  <text x="538" y="498" font-size="11.5" fill="#6d28d9">cevap · sipariş · devir</text>
+  <text x="732" y="429" class="lab" fill="#6d28d9">yanıt</text>
+  <text x="732" y="467" class="lab" fill="#15803d">sipariş</text>
+  <text x="732" y="505" class="lab" fill="#b45309">talep → yetkiliye</text>
+
+  <!-- API -->
+  <g filter="url(#sh)"><rect x="800" y="120" width="180" height="192" rx="16" fill="#16161d"/></g>
+  <text x="818" y="152" font-size="17" font-weight="700" fill="#fff">Asistan API</text>
+  <text x="818" y="171" font-size="12" fill="#9aa3ad">Express · PostgreSQL</text>
+  <g font-size="12.5" font-weight="600">
+    <rect class="row" x="816" y="186" width="148" height="32" rx="8" fill="#f4f6f4"/><text x="828" y="207" fill="#16161d">şifrele ve kaydet</text>
+    <rect class="row r2" x="816" y="224" width="148" height="32" rx="8" fill="#f4f6f4"/><text x="828" y="245" fill="#16161d">sipariş oluştur</text>
+    <rect class="row r3" x="816" y="262" width="148" height="32" rx="8" fill="#f4f6f4"/><text x="828" y="283" fill="#16161d">talep aç, bildir</text>
+  </g>
+
+  <!-- panel -->
+  <rect class="pulse" x="1036" y="146" width="148" height="158" rx="20" fill="none" stroke="#19b319" stroke-width="2"/>
+  <g filter="url(#sh)"><rect x="1040" y="150" width="140" height="150" rx="16" class="card"/></g>
+  <rect x="1056" y="166" width="108" height="58" rx="6" fill="#efe9e1"/>
+  <rect x="1064" y="174" width="56" height="11" rx="5.5" fill="#fff"/>
+  <rect x="1094" y="190" width="62" height="11" rx="5.5" fill="#f3efff"/>
+  <rect x="1064" y="206" width="70" height="11" rx="5.5" fill="#e7f8e7"/>
+  <text x="1110" y="250" class="t" text-anchor="middle">Panel</text>
+  <text x="1110" y="268" class="s" text-anchor="middle">yetkili izler,</text>
+  <text x="1110" y="284" class="s" text-anchor="middle">devralır</text>
+  <text x="1010" y="214" font-size="11" fill="#6b7280" text-anchor="middle">Socket.IO</text>
+
+  <text x="726" y="582" font-size="12" font-weight="600" fill="#4b5563" text-anchor="middle">yetkilinin cevabı aynı hattan müşteriye gider</text>
+  <text x="48" y="140" class="s">Bir işletme birden çok hat bağlar;</text>
+  <text x="48" y="158" class="s">her hattın kendi API anahtarı vardır.</text>
+</svg>

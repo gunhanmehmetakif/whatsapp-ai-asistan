@@ -1,0 +1,130 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="640" viewBox="0 0 1200 640" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif">
+  <title>WhatsApp AI Asistan: AI karşılar, sipariş ve talep alır, gerekeni yetkiliye aktarır</title>
+  <style>
+    .in { opacity: 0; animation-duration: 17s; animation-iteration-count: infinite; animation-timing-function: ease-out; }
+    .b1 { animation-name: b1; } .ty1 { animation-name: ty1; } .b2 { animation-name: b2; } .b3 { animation-name: b3; } .p1 { animation-name: p1; }
+    .b4 { animation-name: b4; } .ty2 { animation-name: ty2; } .b5 { animation-name: b5; } .p2 { animation-name: p2; } .ty3 { animation-name: ty3; } .b6 { animation-name: b6; }
+    .dot { animation: dot .9s infinite; } .d2 { animation-delay: .15s; } .d3 { animation-delay: .3s; }
+   
+    .tk { animation: tk 17s infinite; }
+    @keyframes b1  { 0%,4%   { opacity: 0; transform: translateY(12px); } 6%,94%  { opacity: 1; transform: none; } 98%,100% { opacity: 0; } }
+    @keyframes ty1 { 0%,8%   { opacity: 0; } 9%,15%  { opacity: 1; } 16%,100% { opacity: 0; } }
+    @keyframes b2  { 0%,15%  { opacity: 0; transform: translateY(12px); } 17%,94% { opacity: 1; transform: none; } 98%,100% { opacity: 0; } }
+    @keyframes b3  { 0%,25%  { opacity: 0; transform: translateY(12px); } 27%,94% { opacity: 1; transform: none; } 98%,100% { opacity: 0; } }
+    @keyframes p1  { 0%,32%  { opacity: 0; transform: scale(.9); } 34%,94% { opacity: 1; transform: none; } 98%,100% { opacity: 0; } }
+    @keyframes b4  { 0%,43%  { opacity: 0; transform: translateY(12px); } 45%,94% { opacity: 1; transform: none; } 98%,100% { opacity: 0; } }
+    @keyframes ty2 { 0%,47%  { opacity: 0; } 48%,53% { opacity: 1; } 54%,100% { opacity: 0; } }
+    @keyframes b5  { 0%,53%  { opacity: 0; transform: translateY(12px); } 55%,94% { opacity: 1; transform: none; } 98%,100% { opacity: 0; } }
+    @keyframes p2  { 0%,59%  { opacity: 0; transform: scale(.9); } 61%,94% { opacity: 1; transform: none; } 98%,100% { opacity: 0; } }
+    @keyframes ty3 { 0%,67%  { opacity: 0; } 68%,74% { opacity: 1; } 75%,100% { opacity: 0; } }
+    @keyframes b6  { 0%,74%  { opacity: 0; transform: translateY(12px); } 76%,94% { opacity: 1; transform: none; } 98%,100% { opacity: 0; } }
+    @keyframes dot { 0%,60%,100% { opacity: .25; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-3px); } }
+    @keyframes tk  { 0%,22% { fill: none; stroke: #9aa3ad; } 24%,100% { stroke: #34b7f1; } }
+  </style>
+  <defs>
+    <pattern id="paper" width="28" height="28" patternUnits="userSpaceOnUse">
+      <rect width="28" height="28" fill="#efe9e1"/>
+      <circle cx="6" cy="8" r="1.1" fill="#e2d9ce"/><circle cx="20" cy="21" r="1.1" fill="#e2d9ce"/>
+    </pattern>
+    <filter id="sh" x="-10%" y="-10%" width="120%" height="130%"><feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#1b2a1b" flood-opacity=".12"/></filter>
+    <filter id="bs" x="-5%" y="-10%" width="110%" height="130%"><feDropShadow dx="0" dy="1" stdDeviation=".6" flood-color="#000" flood-opacity=".13"/></filter>
+    <clipPath id="win"><rect x="600" y="40" width="560" height="560" rx="18"/></clipPath>
+  </defs>
+
+  <rect width="1200" height="640" fill="#f6f4ef"/>
+
+  <!-- left: identity -->
+  <g transform="translate(56 150)">
+    <rect width="64" height="64" rx="16" fill="#19b319" fill-opacity=".12"/>
+    <path transform="translate(14 14) scale(1.5)" d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H6l-2 2V4h16v12z" fill="#19b319"/>
+    <text x="80" y="27" font-size="13" font-weight="700" fill="#19b319" letter-spacing="2.5">WHATSAPP</text>
+    <text x="80" y="50" font-size="13" fill="#6b7280">işletme hatları için</text>
+    <text x="0" y="140" font-size="64" font-weight="700" fill="#16161d" letter-spacing="-1.5">AI Asistan</text>
+    <text x="2" y="190" font-size="21" fill="#3b3f46">Hattınıza gelen mesajları AI karşılar,</text>
+    <text x="2" y="218" font-size="21" fill="#3b3f46">siparişi ve talebi alır, gerekeni</text>
+    <text x="2" y="246" font-size="21" fill="#3b3f46">yetkiliye aktarır.</text>
+    <text x="2" y="292" font-size="15" fill="#6b7280">Panelde her konuşmayı görürsünüz,</text>
+    <text x="2" y="315" font-size="15" fill="#6b7280">istediğiniz an devralırsınız.</text>
+    <g transform="translate(2 344)" font-size="12.5" font-weight="600">
+      <rect width="72" height="26" rx="13" fill="#7c3aed" fill-opacity=".12"/><text x="36" y="17.5" fill="#6d28d9" text-anchor="middle">AI yanıt</text>
+      <rect x="80" width="64" height="26" rx="13" fill="#19b319" fill-opacity=".14"/><text x="112" y="17.5" fill="#15803d" text-anchor="middle">sipariş</text>
+      <rect x="152" width="54" height="26" rx="13" fill="#f59e0b" fill-opacity=".16"/><text x="179" y="17.5" fill="#b45309" text-anchor="middle">talep</text>
+      <rect x="214" width="104" height="26" rx="13" fill="#16161d" fill-opacity=".08"/><text x="266" y="17.5" fill="#16161d" text-anchor="middle">yetkili devri</text>
+    </g>
+  </g>
+
+  <!-- right: chat window -->
+  <g filter="url(#sh)"><rect x="600" y="40" width="560" height="560" rx="18" fill="#fff"/></g>
+  <g clip-path="url(#win)">
+    <rect x="600" y="40" width="560" height="560" fill="url(#paper)"/>
+    <!-- header -->
+    <rect x="600" y="40" width="560" height="60" fill="#fff"/>
+    <line x1="600" y1="100" x2="1160" y2="100" stroke="#ececec"/>
+    <circle cx="634" cy="70" r="18" fill="#0f9d58"/><text x="634" y="75.5" font-size="15" font-weight="700" fill="#fff" text-anchor="middle">S</text>
+    <text x="662" y="66" font-size="15" font-weight="600" fill="#16161d">Selin Arslan</text>
+    <text x="662" y="84" font-size="11.5" fill="#6b7280">via Mağaza Hattı</text>
+
+    <!-- 1 customer -->
+    <g class="in b1" filter="url(#bs)">
+      <rect x="620" y="116" width="318" height="38" rx="10" fill="#fff"/>
+      <text x="634" y="140" font-size="13.5" fill="#16161d">Pudra pike takımından 2 tane alabilir miyim?</text>
+    </g>
+    <g class="in ty1">
+      <rect x="1080" y="166" width="60" height="30" rx="15" fill="#f3efff"/>
+      <circle class="dot" cx="1096" cy="181" r="3.5" fill="#7c3aed"/><circle class="dot d2" cx="1110" cy="181" r="3.5" fill="#7c3aed"/><circle class="dot d3" cx="1124" cy="181" r="3.5" fill="#7c3aed"/>
+    </g>
+    <!-- 2 AI -->
+    <g class="in b2" filter="url(#bs)">
+      <rect x="822" y="166" width="318" height="70" rx="10" fill="#f3efff"/>
+      <rect x="836" y="176" width="30" height="16" rx="4" fill="#7c3aed" fill-opacity=".14"/>
+      <text x="851" y="188" font-size="10" font-weight="700" fill="#7c3aed" text-anchor="middle">AI</text>
+      <text x="836" y="208" font-size="13.5" fill="#16161d">Tabii! 2 × 1.450 TL = 2.900 TL. Teslimat</text>
+      <text x="836" y="226" font-size="13.5" fill="#16161d">adresinizi yazar mısınız?</text>
+      <path class="tk" d="M1106 222l3 3 6-6M1111 222l3 3 6-6" stroke-width="1.6" fill="none"/>
+    </g>
+    <!-- 3 customer -->
+    <g class="in b3" filter="url(#bs)">
+      <rect x="620" y="248" width="236" height="38" rx="10" fill="#fff"/>
+      <text x="634" y="272" font-size="13.5" fill="#16161d">Gül Sk. No:7, Çankaya / Ankara</text>
+    </g>
+    <!-- pill: order -->
+    <g class="in p1">
+      <rect x="784" y="298" width="192" height="28" rx="14" fill="#19b319" fill-opacity=".16"/>
+      <path transform="translate(797 305) scale(.6)" d="M7 18c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zM1 2v2h2l3.6 7.59-1.35 2.45C4.52 15.37 5.48 17 7 17h12v-2H7l1.1-2h7.45c.75 0 1.41-.41 1.75-1.03L21 4H5.21l-.94-2H1z" fill="#15803d"/>
+      <text x="819" y="317" font-size="12" font-weight="700" fill="#15803d">Sipariş #9 oluşturuldu</text>
+    </g>
+    <!-- 4 customer -->
+    <g class="in b4" filter="url(#bs)">
+      <rect x="620" y="338" width="322" height="38" rx="10" fill="#fff"/>
+      <text x="634" y="362" font-size="13.5" fill="#16161d">Geçen ay aldığım havlu yıprandı, değişir mi?</text>
+    </g>
+    <g class="in ty2">
+      <rect x="1080" y="388" width="60" height="30" rx="15" fill="#f3efff"/>
+      <circle class="dot" cx="1096" cy="403" r="3.5" fill="#7c3aed"/><circle class="dot d2" cx="1110" cy="403" r="3.5" fill="#7c3aed"/><circle class="dot d3" cx="1124" cy="403" r="3.5" fill="#7c3aed"/>
+    </g>
+    <!-- 5 AI handover -->
+    <g class="in b5" filter="url(#bs)">
+      <rect x="850" y="388" width="290" height="54" rx="10" fill="#f3efff"/>
+      <rect x="864" y="397" width="30" height="16" rx="4" fill="#7c3aed" fill-opacity=".14"/>
+      <text x="879" y="409" font-size="10" font-weight="700" fill="#7c3aed" text-anchor="middle">AI</text>
+      <text x="864" y="431" font-size="13.5" fill="#16161d">Sizi yetkilimize aktarıyorum.</text>
+    </g>
+    <!-- pill: ticket -->
+    <g class="in p2">
+      <rect x="752" y="454" width="256" height="28" rx="14" fill="#f59e0b" fill-opacity=".18"/>
+      <path transform="translate(766 461) scale(.62)" d="M22 10V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v4a2 2 0 0 1 0 4v4a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-4a2 2 0 0 1 0-4z" stroke="#b45309" stroke-width="2.4" fill="none"/>
+      <text x="789" y="473" font-size="12" font-weight="700" fill="#b45309">Talep açıldı · yetkiliye aktarıldı</text>
+    </g>
+    <g class="in ty3">
+      <rect x="1080" y="494" width="60" height="30" rx="15" fill="#e7f8e7"/>
+      <circle class="dot" cx="1096" cy="509" r="3.5" fill="#15803d"/><circle class="dot d2" cx="1110" cy="509" r="3.5" fill="#15803d"/><circle class="dot d3" cx="1124" cy="509" r="3.5" fill="#15803d"/>
+    </g>
+    <!-- 6 human -->
+    <g class="in b6" filter="url(#bs)">
+      <rect x="810" y="494" width="330" height="70" rx="10" fill="#e7f8e7"/>
+      <text x="824" y="513" font-size="11" font-weight="700" fill="#15803d">Ayşe · yetkili</text>
+      <text x="824" y="534" font-size="13.5" fill="#16161d">Merhaba, ben Ayşe. Fotoğrafını atarsanız</text>
+      <text x="824" y="552" font-size="13.5" fill="#16161d">hemen yenisiyle değiştirelim.</text>
+    </g>
+  </g>
+</svg>

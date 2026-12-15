@@ -1,11 +1,11 @@
 import { useEffect } from 'react';
 import { useSocket } from '../context/SocketContext';
 
-const BASE_TITLE = 'Kodbox Sohbet';
+const BASE_TITLE = 'AI Asistan';
 
 /**
  * useTitleBadge — Tarayıcı sekme başlığını okunmamış sayısıyla günceller.
- * "(N) Kodbox Sohbet" formatı — N = chat rozeti toplamı (mesaj + açık talep).
+ * "(N) AI Asistan" formatı — N = chat rozeti toplamı (mesaj + açık talep).
  * AppShell içinde bir kez çağrılır.
  */
 export function useTitleBadge() {

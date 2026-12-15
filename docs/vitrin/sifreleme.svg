@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="430" viewBox="0 0 1200 430" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif">
+  <title>Zarf şifreleme: mesaj işletme anahtarıyla AES-256-GCM ile saklanır</title>
+  <style>
+    .mono { font-family: 'Cascadia Mono', Consolas, 'SFMono-Regular', Menlo, monospace; }
+    .L { opacity: 0; animation: 10s infinite steps(1, end); }
+    .p  { animation-name: p; } .s1 { animation-name: s1; } .s2 { animation-name: s2; } .s3 { animation-name: s3; } .cx { animation-name: cx; }
+    @keyframes p  { 0% { opacity: 1; } 22% { opacity: 0; } 87% { opacity: 1; } }
+    @keyframes s1 { 0% { opacity: 0; } 22% { opacity: 1; } 27% { opacity: 0; } 83% { opacity: 1; } 87% { opacity: 0; } }
+    @keyframes s2 { 0% { opacity: 0; } 27% { opacity: 1; } 32% { opacity: 0; } 79% { opacity: 1; } 83% { opacity: 0; } }
+    @keyframes s3 { 0% { opacity: 0; } 32% { opacity: 1; } 37% { opacity: 0; } 75% { opacity: 1; } 79% { opacity: 0; } }
+    @keyframes cx { 0% { opacity: 0; } 37% { opacity: 1; } 75% { opacity: 0; } }
+    .lab { animation: lab 10s infinite steps(1, end); }
+    .lab2 { animation: lab2 10s infinite steps(1, end); }
+    @keyframes lab  { 0% { opacity: 1; } 22% { opacity: 0; } 87% { opacity: 1; } }
+    @keyframes lab2 { 0% { opacity: 0; } 37% { opacity: 1; } 75% { opacity: 0; } }
+    .lock { animation: lock 10s infinite; transform-origin: 600px 120px; transform-box: view-box; }
+    @keyframes lock { 0%,18% { transform: translateY(0); } 24%,80% { transform: translateY(-6px); } 86%,100% { transform: translateY(0); } }
+    .card { fill: #fff; stroke: #e3e6e3; }
+    .t { font-size: 15px; font-weight: 700; fill: #16161d; }
+    .s { font-size: 12.5px; fill: #6b7280; }
+    .k { font-size: 11px; font-weight: 700; fill: #9aa3ad; letter-spacing: 1.5px; }
+  </style>
+  <defs><filter id="sh" x="-10%" y="-10%" width="120%" height="140%"><feDropShadow dx="0" dy="4" stdDeviation="7" flood-color="#1b2a1b" flood-opacity=".08"/></filter></defs>
+  <rect width="1200" height="430" fill="#f6f4ef"/>
+  <text x="48" y="54" class="k">ZARF ŞİFRELEME</text>
+
+  <!-- key chain -->
+  <g filter="url(#sh)"><rect x="48" y="84" width="260" height="72" rx="14" class="card"/></g>
+  <g transform="translate(66 104)" fill="none" stroke="#16161d" stroke-width="2.2"><circle cx="10" cy="16" r="8"/><path d="M18 16h22M33 16v7M40 16v5"/></g>
+  <text x="122" y="114" class="t">Ana anahtar</text>
+  <text x="122" y="134" class="s">sunucu ortamında (.env)</text>
+  <path d="M308 120 H 420" stroke="#cfd6cf" stroke-width="2" fill="none"/>
+  <path d="M412 114 l8 6 -8 6" stroke="#cfd6cf" stroke-width="2" fill="none"/>
+  <text x="364" y="110" class="s" text-anchor="middle">kilitler</text>
+
+  <g filter="url(#sh)"><rect x="420" y="84" width="300" height="72" rx="14" class="card"/></g>
+  <g transform="translate(438 104)" fill="none" stroke="#19b319" stroke-width="2.2"><circle cx="10" cy="16" r="8"/><path d="M18 16h22M33 16v7M40 16v5"/></g>
+  <text x="494" y="114" class="t">İşletme anahtarı</text>
+  <text x="494" y="134" class="s">her hesaba ayrı, kilitli saklanır</text>
+  <path d="M720 120 H 800" stroke="#cfd6cf" stroke-width="2" fill="none"/>
+  <path d="M792 114 l8 6 -8 6" stroke="#cfd6cf" stroke-width="2" fill="none"/>
+  <text x="760" y="110" class="s" text-anchor="middle">şifreler</text>
+
+  <g transform="translate(800 84)">
+    <rect x="0" y="0" width="170" height="32" rx="8" fill="#e7f8e7"/><text x="14" y="21" font-size="13" font-weight="600" fill="#14532d">Mesajlar</text><rect x="180" y="0" width="170" height="32" rx="8" fill="#e7f8e7"/><text x="194" y="21" font-size="13" font-weight="600" fill="#14532d">Kişi adları</text><rect x="0" y="40" width="170" height="32" rx="8" fill="#e7f8e7"/><text x="14" y="61" font-size="13" font-weight="600" fill="#14532d">Dosyalar</text><rect x="180" y="40" width="170" height="32" rx="8" fill="#e7f8e7"/><text x="194" y="61" font-size="13" font-weight="600" fill="#14532d">Siparişler</text>
+  </g>
+
+  <!-- message -> stored -->
+  <g filter="url(#sh)"><rect x="48" y="200" width="1104" height="150" rx="16" fill="#16161d"/></g>
+  <text x="76" y="236" font-size="12" font-weight="700" fill="#9aa3ad" letter-spacing="1.5">"{id}_chat".mesaj</text>
+  <g class="lab"><rect x="1010" y="220" width="118" height="24" rx="12" fill="#19b319" fill-opacity=".18"/><text x="1069" y="237" font-size="12" font-weight="700" fill="#7ee07e" text-anchor="middle">panelde okunur</text></g>
+  <g class="lab2"><rect x="990" y="220" width="138" height="24" rx="12" fill="#7c3aed" fill-opacity=".25"/><text x="1059" y="237" font-size="12" font-weight="700" fill="#c4b5fd" text-anchor="middle">diskte böyle durur</text></g>
+  <g font-size="26" fill="#f6f4ef" class="mono">
+    <text class="L p" x="76" y="296">Pudradan 2 takım alayım lütfen.</text>
+    <text class="L s1" x="76" y="296">TuMrb3a2 P takyc RSayım YütHen.</text>
+    <text class="L s2" x="76" y="296">P6frfmrn J 1r+Jm os6LıI n5xf7Ob</text>
+    <text class="L s3" x="76" y="296">Qy/5j3jt w TTdXA voGyyz I4rNTuJ</text>
+  </g>
+  <g font-size="20" fill="#c4b5fd" class="mono L cx">
+    <text x="76" y="286">enc:fFOzWCLmH5yMYD3q.MR9dvi7SU97BRrHHpRh8OOz1xGtCRYE</text>
+    <text x="76" y="316">uX+tMXv2goTirIA==.PbCrpbQk+beneAUb9HLoWQ==</text>
+  </g>
+
+  <text x="48" y="392" class="s">AES-256-GCM: her kayıtta yeni IV ve doğrulama etiketi (iv.şifreli.etiket). Veritabanının bir kopyası tek başına okunamaz.</text>
+  <text x="48" y="412" class="s">Şifreleme sunucu tarafındadır, uçtan uca değildir: ana anahtara erişen yönetici veriyi çözebilir.</text>
+</svg>

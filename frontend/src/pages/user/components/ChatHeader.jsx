@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { Search, MoreVertical, ArrowLeft, X, ChevronUp, ChevronDown, Ticket } from 'lucide-react';
+import { formatContact } from '../utils/chatUtils';
 
 const ChatHeader = ({
   selectedSession,
@@ -85,7 +86,7 @@ const ChatHeader = ({
             {selectedSession.name?.charAt(0)?.toUpperCase() || '?'}
           </div>
           <div>
-            <h2 className="font-medium text-base text-gray-900 dark:text-d-text">{selectedSession.name || selectedSession.session_id}</h2>
+            <h2 className="font-medium text-base text-gray-900 dark:text-d-text">{selectedSession.name || formatContact(selectedSession.session_id)}</h2>
             {phoneNumbers?.length > 1 && selectedSession.phone_number_name && (
               <p className="text-xs text-gray-500 dark:text-d-muted">via {selectedSession.phone_number_name}</p>
             )}

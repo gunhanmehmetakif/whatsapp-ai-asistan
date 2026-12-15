@@ -233,7 +233,7 @@ router.get('/data-export', async (req, res) => {
         files_count: files.length,
       };
       res.setHeader('Content-Type', 'application/json');
-      res.setHeader('Content-Disposition', `attachment; filename="kodbox-verilerim-${Date.now()}.json"`);
+      res.setHeader('Content-Disposition', `attachment; filename="ai-asistan-verilerim-${Date.now()}.json"`);
       return res.json(exportData);
     }
 
@@ -248,7 +248,7 @@ router.get('/data-export', async (req, res) => {
     const formatDate = (d) => d ? new Date(d).toLocaleString('tr-TR') : '';
 
     res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', `attachment; filename="kodbox-verilerim-${Date.now()}.zip"`);
+    res.setHeader('Content-Disposition', `attachment; filename="ai-asistan-verilerim-${Date.now()}.zip"`);
 
     const archive = archiver('zip', { zlib: { level: 6 } });
     archive.on('error', (err) => { throw err; });
@@ -287,7 +287,7 @@ router.get('/data-export', async (req, res) => {
     archive.append(dosyalarCsv, { name: 'dosyalar.csv' });
 
     // export_bilgi.txt
-    const bilgi = `Kodbox Veri Dışa Aktarma Raporu
+    const bilgi = `WhatsApp AI Asistan Veri Dışa Aktarma Raporu
 ================================
 Tarih: ${new Date().toLocaleString('tr-TR')}
 Kullanıcı: ${profile.full_name || ''} (${profile.user_number || ''})

@@ -180,7 +180,7 @@ async function processIncomingMessage(pool, io, app, userId, phoneNumberId, para
     try {
       const geoRes = await axios.get(
         `https://nominatim.openstreetmap.org/reverse?format=json&lat=${parseFloat(latitude)}&lon=${parseFloat(longitude)}`,
-        { headers: { 'User-Agent': 'KodboxChat/1.0 (contact@kodbox.com.tr)' }, timeout: 4000 }
+        { headers: { 'User-Agent': 'WhatsAppAIAsistan/1.0 (+https://github.com/gunhanmehmetakif/whatsapp-ai-asistan)' }, timeout: 4000 }
       );
       resolvedLocationName = geoRes.data?.display_name || null;
     } catch {}

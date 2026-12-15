@@ -22,7 +22,7 @@ import * as notificationManager from '../services/notificationManager';
  * Burada tetiklenenler tüm korumalı sayfalarda geçerlidir:
  * - useAppSettings: tema + yazı boyutu DB'den sync
  * - usePushNotifications: Web Push aboneliği + izin isteği
- * - useTitleBadge: sekme başlığında "(N) Kodbox Sohbet"
+ * - useTitleBadge: sekme başlığında "(N) AI Asistan"
  * - Global bildirim: gelen mesajda ses + masaüstü bildirimi
  * - FloatingNotifications: tüm sayfalarda açılan bildirim widget'ı
  */

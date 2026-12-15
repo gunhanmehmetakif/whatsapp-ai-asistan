@@ -9,7 +9,6 @@ import './App.css';
 import { useState, useEffect, lazy, Suspense } from 'react';
 
 // Lazy-loaded sayfalar (login bundle'ından ayrılır)
-const TestLogin = lazy(() => import('./pages/TestLogin'));
 const KvkkAydinlatma = lazy(() => import('./pages/KvkkAydinlatma'));
 const AdminDashboard = lazy(() => import('./pages/admin/AdminDashboard'));
 const UserDetail = lazy(() => import('./pages/admin/UserDetail'));
@@ -105,7 +104,6 @@ function App() {
           <Routes>
             {/* ─── Public ──────────────────────────────────────────── */}
             <Route path="/" element={<Login />} />
-            <Route path="/test" element={<TestLogin />} />
             <Route path="/kvkk-aydinlatma" element={<KvkkAydinlatma />} />
 
             {/* ─── Auth Required (TEK SocketProvider) ──────────────── */}

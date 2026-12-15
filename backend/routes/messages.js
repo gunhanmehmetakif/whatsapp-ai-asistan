@@ -288,6 +288,7 @@ router.post('/incoming', verifyWebhookKey, [
   body('latitude').optional().isFloat({ min: -90, max: 90 }),
   body('longitude').optional().isFloat({ min: -180, max: 180 }),
   body('location_name').optional().isString(), // Adres/yer adı (opsiyonel)
+  body('push_name').optional().isString(), // Müşterinin WhatsApp profil adı (opsiyonel)
   body('file_base64').optional().isString(),
   body('file_url').optional().isString(),
   body('file_name').optional().isString(),
@@ -304,7 +305,7 @@ router.post('/incoming', verifyWebhookKey, [
   const {
     session_id, mesaj_id, message_content,
     file_base64, file_url, file_name, file_type, context_id,
-    latitude, longitude, location_name,
+    latitude, longitude, location_name, push_name,
   } = req.body;
 
   const message_type  = req.body.message_type === 'document' ? 'file' : req.body.message_type;
@@ -335,6 +336,7 @@ router.post('/incoming', verifyWebhookKey, [
       latitude,
       longitude,
       location_name,
+      push_name,
     }, req.webhookUser.phone_name || null);
 
     if (result.blocked)   return res.status(403).json({ error: 'Bu kişi engellenmiş, mesaj kabul edilmedi.' });
@@ -2280,9 +2282,9 @@ router.get('/webhook/status', (req, res) => {
   // Webhook verification (WhatsApp webhook kurulumu için)
   // NOT: Bu endpoint şu an kullanılmıyor — WhatsApp bağlantısı n8n üzerinden.
   // Meta doğrudan bu backend'e bağlanmaz. Yine de endpoint korunuyor.
-  const VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN || 'kodbox_webhook_2026';
+  const VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN;
 
-  if (mode === 'subscribe' && token === VERIFY_TOKEN) {
+  if (VERIFY_TOKEN && mode === 'subscribe' && token === VERIFY_TOKEN) {
     console.log('✅ Webhook doğrulandı');
     res.status(200).send(challenge);
   } else {

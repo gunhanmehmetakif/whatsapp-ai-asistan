@@ -44,7 +44,11 @@ router.post('/request', verifyToken, async (req, res) => {
     };
 
     // Send to n8n webhook
-    const webhookResponse = await fetch('https://n8n.example.com/webhook/talep', {
+    const supportWebhookUrl = process.env.SUPPORT_WEBHOOK_URL;
+    if (!supportWebhookUrl) {
+      return res.status(503).json({ error: 'Destek talebi alımı yapılandırılmamış (SUPPORT_WEBHOOK_URL).' });
+    }
+    const webhookResponse = await fetch(supportWebhookUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

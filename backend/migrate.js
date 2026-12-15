@@ -485,7 +485,7 @@ CREATE INDEX IF NOT EXISTS idx_email_templates_key ON email_templates(template_k
 INSERT INTO email_templates (template_key, subject, html_content, variables)
 VALUES (
     'password_reset',
-    'Şifreniz Sıfırlandı - Kodbox Sohbet Paneli',
+    'Şifreniz Sıfırlandı - WhatsApp AI Asistan',
     '<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; background-color: #f9f9f9;">
       <div style="background-color: #fff; border-radius: 10px; padding: 30px; box-shadow: 0 2px 10px rgba(0,0,0,0.1);">
         <div style="text-align: center; margin-bottom: 30px;"><h1 style="color: #333; margin: 0;">🔑 Şifreniz Sıfırlandı</h1></div>
@@ -507,7 +507,7 @@ ON CONFLICT (template_key) DO NOTHING;
 INSERT INTO email_templates (template_key, subject, html_content, variables)
 VALUES (
     'new_user_created',
-    'Hesabınız Oluşturuldu - Kodbox Sohbet Paneli',
+    'Hesabınız Oluşturuldu - WhatsApp AI Asistan',
     '<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; background-color: #f9f9f9;">
       <div style="background-color: #fff; border-radius: 10px; padding: 30px; box-shadow: 0 2px 10px rgba(0,0,0,0.1);">
         <div style="text-align: center; margin-bottom: 30px;"><h1 style="color: #333; margin: 0;">🎉 Hoşgeldiniz!</h1></div>
